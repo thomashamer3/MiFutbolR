@@ -169,10 +169,31 @@ Las capturas se generan desde la TUI real con
   (Wi-Fi) y remota (HTTPS), iniciar sesión (se guarda solo el token, nunca la
   contraseña), sincronizar ahora o subir todo el historial, ver pendientes y
   conflictos, resolverlos (local o servidor) y activar la auto-sync al iniciar,
-  que corre en segundo plano sin frenar la TUI. Sube y baja partidos
-  (`partidos_sync`), camisetas (`camisetas_sync`) y botines (`botines_sync`);
-  gana la marca más nueva y, si un partido cambió en los dos lados, queda un
-  conflicto. Ni el token ni la cola salen en "Exportar todo".
+  que corre en segundo plano sin frenar la TUI. Sigue el contrato v2 del hub
+  (`MiFutbolServidor/CONTRATO_SYNC.md`, migración `021_sync_v2.sql`):
+  - Entidades: canchas (`canchas_sync`), camisetas (`camisetas_sync`), botines
+    (`botines_sync`) y partidos (`partidos_sync`). Primero se baja y después se
+    sube, en ese orden.
+  - Registro PB: `{uuid, owner, deleted, updated_at_client, schema_version: 2,
+    payload}`. Enums como texto canónico, dinero en `*_centavos`, `fecha_hora`
+    local `YYYY-MM-DDTHH:MM` y relaciones solo por `cancha_uuid` /
+    `camiseta_uuid` / `botin_uuid` (si todavía no llegó, el partido queda en
+    "Sin cancha"/"Sin camiseta" y se resuelve cuando llega).
+  - Cada fila guarda `sync_payload` (las claves desconocidas vuelven intactas, y
+    un valor que R no puede representar no se degrada al subir) y `sync_base`
+    (la última versión acordada con el servidor).
+  - La marca que viaja (UTC con ms y `Z`) la escriben los triggers de la cola
+    `sync_dirty` al modificar la fila; `updated_at` sigue en hora local.
+  - Bajada con cursor por colección (`updated` + `id` del servidor), guardado
+    después de cada página. Gana el `updated_at_client` mayor y el eco se
+    ignora. Si la fila tiene un cambio pendiente y el servidor cambió desde
+    `sync_base` (al bajar, o en el GET previo a cada subida), queda un conflicto
+    que se resuelve en "Resolver conflictos".
+  - Los borrados viajan como lápidas (`deleted = true`, `payload = {}`). Aplicar
+    un cambio remoto nunca encola nada; si una lápida no puede borrar una cancha,
+    camiseta o botín usado por partidos, la desactiva.
+
+  Ni el token ni la cola salen en "Exportar todo".
 - **MiFutbolMobile**: en Ajustes, `Ctrl+W` exporta
   `Exportaciones/mifutbolmobile_import.json` (formato `mifutbolmobile-import` v1
   de MiFutbolC) y `Ctrl+Y` importa `Importaciones/partidos.json` del móvil (sin

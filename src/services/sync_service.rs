@@ -1,13 +1,14 @@
-//! Sincronización con PocketBase (port de `sync.c`, `sync_http.c` y
-//! `sync_entidades.c`): inicio de sesión, subida de la cola de partidos,
-//! camisetas, botines y lápidas, y bajada incremental por `updated_at_client`.
+//! Sincronización con PocketBase según el contrato v2
+//! (`MiFutbolServidor/CONTRATO_SYNC.md`): inicio de sesión y una pasada que
+//! primero baja y después sube canchas, camisetas, botines y partidos.
 //!
-//! Regla de conflictos (la de C): gana la marca más nueva. Si un partido cambió
-//! en los dos lados y el servidor es más nuevo que el cambio local, queda un
-//! conflicto para que el usuario elija. La contraseña solo viaja al iniciar
-//! sesión; se guarda el token, que nunca se muestra ni se exporta.
+//! - Bajada: cursor por colección sobre (`updated`, `id`) del servidor, guardado
+//!   al aplicar cada página. Nunca se filtra por el reloj del cliente.
+//! - Subida: GET previo; si el servidor cambió desde `sync_base` queda un
+//!   conflicto para que el usuario elija. Si no, PATCH (o POST si no existe).
+//! - La contraseña solo viaja al iniciar sesión; se guarda el token, que nunca
+//!   se muestra ni se exporta.
 
-use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
@@ -15,11 +16,11 @@ use std::time::Duration;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use crate::db::sync_repo::{self, Descarga, Entidad, Pendiente, comparar_fechas};
+use crate::db::sync_repo::{self, Descarga, Entidad};
 use crate::db::{Database, DbError};
 
-/// Colección de partidos en PocketBase.
-pub const COLECCION_PARTIDOS: &str = "partidos_sync";
+/// Registros por página de bajada (regla 6).
+const POR_PAGINA: usize = 200;
 
 /// Configuración guardada en `sync_config`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,8 +35,6 @@ pub struct Config {
     pub token: String,
     /// Id del usuario en PocketBase.
     pub user_id: String,
-    /// Última marca descargada.
-    pub cursor: String,
     /// Servidor que respondió por última vez.
     pub servidor_activo: String,
     /// Fecha de la última sincronización.
@@ -54,7 +53,6 @@ impl Config {
             email: leer("email")?,
             token: leer("token")?,
             user_id: leer("user_id")?,
-            cursor: leer("cursor")?,
             servidor_activo: leer("servidor_activo")?,
             ultima_sync: leer("ultima_sync")?,
             auto_sync: leer("auto_sync")? == "1",
@@ -160,31 +158,32 @@ pub fn alternar_auto(conn: &Connection) -> Result<bool, DbError> {
     Ok(activo)
 }
 
-/// Cierra la sesión: borra token, usuario y cursor.
+/// Cierra la sesión: borra token, usuario y cursores.
 pub fn cerrar_sesion(conn: &Connection) -> Result<(), DbError> {
-    for clave in ["token", "user_id", "cursor"] {
+    for clave in ["token", "user_id"] {
         sync_repo::config_set(conn, clave, "")?;
     }
-    Ok(())
+    sync_repo::borrar_cursores(conn)
 }
 
 // --------------------------------------------------------------------- HTTP
 
-/// Por qué falló una petición.
+/// Por qué falló una petición (sección 6 del contrato).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Fallo {
-    /// Sin respuesta (red, DNS, tiempo agotado) o error local.
+    /// Sin respuesta (red, DNS, tiempo agotado), 5xx o error local: corta el sync.
     Red(String),
-    /// El servidor rechazó ese registro (4xx/5xx que no son de sesión).
-    Http(String),
-    /// 401/403: hay que refrescar el token.
+    /// El servidor rechazó ese registro (4xx que no es de sesión).
+    Http(u16, String),
+    /// 401: hay que refrescar el token.
     Sesion,
 }
 
 impl std::fmt::Display for Fallo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Red(mensaje) | Self::Http(mensaje) => f.write_str(mensaje),
+            Self::Red(mensaje) => f.write_str(mensaje),
+            Self::Http(status, cuerpo) => f.write_str(&mensaje_http(*status, cuerpo)),
             Self::Sesion => f.write_str("Sesión vencida"),
         }
     }
@@ -281,8 +280,9 @@ fn pedir_json(
     let (status, texto) = pedir(agente, metodo, url, token, cuerpo).map_err(Fallo::Red)?;
     match status {
         200..=299 => Ok(serde_json::from_str(&texto).unwrap_or(Value::Null)),
-        401 | 403 => Err(Fallo::Sesion),
-        _ => Err(Fallo::Http(mensaje_http(status, &texto))),
+        401 => Err(Fallo::Sesion),
+        500.. => Err(Fallo::Red(mensaje_http(status, &texto))),
+        _ => Err(Fallo::Http(status, texto)),
     }
 }
 
@@ -312,7 +312,7 @@ fn autenticar(
 }
 
 /// Inicia sesión probando cada servidor configurado. Guarda token, usuario y
-/// servidor activo y reinicia el cursor. La contraseña no se guarda.
+/// servidor activo y reinicia los cursores. La contraseña no se guarda.
 pub fn iniciar_sesion(conn: &Connection, email: &str, password: &str) -> Result<String, String> {
     if email.trim().is_empty() || password.is_empty() {
         return Err("Correo y contraseña son obligatorios".to_string());
@@ -332,10 +332,10 @@ pub fn iniciar_sesion(conn: &Connection, email: &str, password: &str) -> Result<
                     ("token", token.as_str()),
                     ("user_id", user_id.as_str()),
                     ("servidor_activo", servidor.as_str()),
-                    ("cursor", ""),
                 ] {
                     sync_repo::config_set(conn, clave, valor).map_err(|e| e.to_string())?;
                 }
+                sync_repo::borrar_cursores(conn).map_err(|e| e.to_string())?;
                 return Ok(servidor);
             }
             Err(error) => fallos.push(format!("{servidor}: {error}")),
@@ -356,8 +356,12 @@ struct Pasada<'a> {
 }
 
 impl Pasada<'_> {
-    fn url(&self, coleccion: &str, resto: &str) -> String {
-        format!("{}/api/collections/{coleccion}/records{resto}", self.base)
+    fn url(&self, entidad: Entidad, resto: &str) -> String {
+        format!(
+            "{}/api/collections/{}/records{resto}",
+            self.base,
+            entidad.coleccion()
+        )
     }
 
     /// `auth-refresh`: guarda el token nuevo si el servidor lo da.
@@ -374,49 +378,83 @@ impl Pasada<'_> {
     }
 
     /// Registro remoto con ese uuid, si existe.
-    fn buscar(&self, coleccion: &str, uuid: &str) -> Result<Option<Value>, Fallo> {
-        let filtro = codificar(&format!("uuid='{uuid}'"));
-        let url = self.url(coleccion, &format!("?filter={filtro}&perPage=1"));
+    fn buscar(&self, entidad: Entidad, uuid: &str) -> Result<Option<Value>, Fallo> {
+        let filtro = codificar(&format!("uuid=\"{uuid}\""));
+        let url = self.url(entidad, &format!("?filter={filtro}&perPage=1&skipTotal=1"));
         let json = pedir_json(self.agente, "GET", &url, &self.cfg.token, None)?;
         Ok(json["items"].get(0).cloned())
     }
 
-    /// Crea (POST) o actualiza (PATCH) un registro.
-    fn enviar(
-        &self,
-        coleccion: &str,
-        record_id: Option<&str>,
-        registro: &Value,
-    ) -> Result<(), Fallo> {
-        let (metodo, url) = match record_id {
-            Some(id) => ("PATCH", self.url(coleccion, &format!("/{}", codificar(id)))),
-            None => ("POST", self.url(coleccion, "")),
+    /// PATCH del registro `id` (sin owner) o POST con owner.
+    fn enviar(&self, entidad: Entidad, id: Option<&str>, cuerpo: &Value) -> Result<(), Fallo> {
+        let (metodo, url, cuerpo) = match id {
+            Some(id) => (
+                "PATCH",
+                self.url(entidad, &format!("/{}", codificar(id))),
+                cuerpo.clone(),
+            ),
+            None => {
+                let mut con_owner = cuerpo.clone();
+                con_owner["owner"] = json!(self.cfg.user_id);
+                ("POST", self.url(entidad, ""), con_owner)
+            }
         };
-        pedir_json(self.agente, metodo, &url, &self.cfg.token, Some(registro)).map(|_| ())
+        pedir_json(self.agente, metodo, &url, &self.cfg.token, Some(&cuerpo)).map(|_| ())
     }
 
-    fn conflicto(&mut self, uuid: &str, local: &Value, remoto: &Value) -> Result<(), Fallo> {
-        sync_repo::guardar_conflicto(self.conn, uuid, local, remoto)?;
-        sync_repo::marcar_conflicto(self.conn, uuid)?;
-        self.res.conflictos += 1;
+    /// Baja la colección desde su cursor, una página por transacción (regla 6).
+    fn bajar(&mut self, entidad: Entidad) -> Result<(), Fallo> {
+        loop {
+            let (updated, id) = sync_repo::cursor(self.conn, entidad)?;
+            let filtro = if updated.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "&filter={}",
+                    codificar(&format!(
+                        "(updated > \"{updated}\" || (updated = \"{updated}\" && id > \"{id}\"))"
+                    ))
+                )
+            };
+            let url = self.url(
+                entidad,
+                &format!("?page=1&perPage={POR_PAGINA}&skipTotal=1&sort=updated,id{filtro}"),
+            );
+            let json = pedir_json(self.agente, "GET", &url, &self.cfg.token, None)?;
+            let items = json["items"].as_array().cloned().unwrap_or_default();
+            if items.is_empty() {
+                break;
+            }
+            for descarga in sync_repo::aplicar_pagina(self.conn, entidad, &items)? {
+                match descarga {
+                    Descarga::Importado => self.res.importados += 1,
+                    Descarga::Eliminado => self.res.eliminados += 1,
+                    Descarga::Conflicto => self.res.conflictos += 1,
+                    Descarga::Rechazado => self.res.errores += 1,
+                    Descarga::Omitido => {}
+                }
+            }
+            // Una página sin `updated`/`id` no mueve el cursor: no hay más que pedir.
+            if items.len() < POR_PAGINA || sync_repo::cursor(self.conn, entidad)? == (updated, id) {
+                break;
+            }
+        }
         Ok(())
     }
 
-    /// Sube la cola de partidos (`sync_subir`). Cada fila se intenta una vez por
-    /// pasada: un registro rechazado queda con error y no frena a los demás
-    /// (en C el primero que fallaba bloqueaba la cola para siempre).
-    fn subir_partidos(&mut self) -> Result<(), Fallo> {
-        let mut ultimo = 0;
-        while let Some(pendiente) = sync_repo::siguiente_pendiente(self.conn, ultimo)? {
-            ultimo = pendiente.id;
-            match self.subir_pendiente(&pendiente) {
+    /// Sube los pendientes de la entidad. Un registro rechazado queda con error
+    /// y no frena a los demás; sin red se corta.
+    fn subir(&mut self, entidad: Entidad) -> Result<(), Fallo> {
+        for uuid in sync_repo::pendientes(self.conn, entidad)? {
+            match self.subir_uno(entidad, &uuid) {
                 Ok(()) => {}
-                Err(Fallo::Http(error)) => {
-                    sync_repo::marcar_error(self.conn, pendiente.id, &error)?;
+                Err(Fallo::Http(status, cuerpo)) => {
+                    let mensaje = mensaje_http(status, &cuerpo);
+                    sync_repo::marcar_error(self.conn, entidad, &uuid, &mensaje)?;
                     self.res.errores += 1;
                 }
                 Err(Fallo::Red(error)) => {
-                    sync_repo::marcar_error(self.conn, pendiente.id, &error)?;
+                    sync_repo::marcar_error(self.conn, entidad, &uuid, &error)?;
                     self.res.errores += 1;
                     return Err(Fallo::Red(error));
                 }
@@ -426,254 +464,87 @@ impl Pasada<'_> {
         Ok(())
     }
 
-    fn subir_pendiente(&mut self, pendiente: &Pendiente) -> Result<(), Fallo> {
-        let uuid = pendiente.uuid.as_str();
-        let remoto = self.buscar(COLECCION_PARTIDOS, uuid)?;
-        let record_id = remoto
-            .as_ref()
-            .and_then(|r| r["id"].as_str())
-            .map(String::from);
-        let remoto_actualizado = remoto
-            .as_ref()
-            .and_then(|r| r["updated_at_client"].as_str())
-            .unwrap_or("")
-            .to_string();
-        let marca = if pendiente.creado_en.is_empty() {
-            sync_repo::ahora_iso()
-        } else {
-            pendiente.creado_en.replace(' ', "T")
-        };
-        let payload = if pendiente.operacion == "eliminar" {
-            None
-        } else {
-            sync_repo::payload_partido(self.conn, uuid)?
-        };
-        let Some(mut payload) = payload else {
-            // Borrado local (o el partido ya no existe): lápida para los demás.
-            if let Some(remoto) = &remoto
-                && record_id.is_some()
-                && comparar_fechas(&remoto_actualizado, &marca) == Ordering::Greater
-                && !remoto_actualizado.is_empty()
-            {
-                return self.conflicto(
-                    uuid,
-                    &json!({"uuid": uuid, "actualizado_en": marca}),
-                    remoto,
-                );
-            }
-            if let (Some(id), Some(remoto)) = (&record_id, &remoto) {
-                let fecha = remoto["fecha"]
-                    .as_str()
-                    .map_or_else(sync_repo::ahora_iso, String::from);
-                let lapida = json!({
-                    "uuid": uuid, "owner": self.cfg.user_id, "deleted": true,
-                    "updated_at_client": marca, "fecha": fecha, "payload": {}
-                });
-                self.enviar(COLECCION_PARTIDOS, Some(id), &lapida)?;
-            }
-            sync_repo::marcar_hecho(self.conn, uuid)?;
-            if pendiente.operacion == "eliminar" {
-                self.res.enviados += 1;
-            }
+    /// `subir` de la sección 5 para un uuid.
+    fn subir_uno(&mut self, entidad: Entidad, uuid: &str) -> Result<(), Fallo> {
+        let Some(subida) = sync_repo::subida(self.conn, entidad, uuid)? else {
+            sync_repo::marcar_hecho(self.conn, entidad, uuid, i64::MAX)?;
             return Ok(());
         };
-        payload["uuid"] = json!(uuid);
-        if !pendiente.creado_en.is_empty() {
-            payload["actualizado_en"] = json!(marca);
+        if subida.omitir {
+            sync_repo::marcar_hecho(self.conn, entidad, uuid, subida.hasta_id)?;
+            return Ok(());
         }
-        let local_actualizado = payload["actualizado_en"].as_str().unwrap_or("").to_string();
-        if let Some(remoto) = &remoto
-            && !remoto_actualizado.is_empty()
-            && !local_actualizado.is_empty()
-            && comparar_fechas(&remoto_actualizado, &local_actualizado) == Ordering::Greater
-        {
-            return self.conflicto(uuid, &payload, remoto);
-        }
-        let registro = registro_remoto(&payload, uuid, &self.cfg.user_id);
-        self.enviar(COLECCION_PARTIDOS, record_id.as_deref(), &registro)?;
-        sync_repo::marcar_hecho(self.conn, uuid)?;
-        self.res.enviados += 1;
-        Ok(())
-    }
-
-    /// Recorre las páginas de una colección (100 por página).
-    fn paginas(
-        &mut self,
-        coleccion: &str,
-        filtro: &str,
-        orden: &str,
-        mut cada: impl FnMut(&mut Self, &Value) -> Result<(), Fallo>,
-    ) -> Result<(), Fallo> {
-        let mut pagina = 1;
-        loop {
-            let url = self.url(
-                coleccion,
-                &format!("?page={pagina}&perPage=100&sort={orden}{filtro}"),
-            );
-            let json = pedir_json(self.agente, "GET", &url, &self.cfg.token, None)?;
-            let items = json["items"].as_array().cloned().unwrap_or_default();
-            if items.is_empty() {
-                break;
-            }
-            for item in &items {
-                cada(self, item)?;
-            }
-            let total = json["totalPages"].as_i64().unwrap_or(1);
-            pagina += 1;
-            if pagina > total {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    /// Baja los partidos cambiados desde el cursor (`sync_bajar`). El filtro usa
-    /// el cursor del inicio durante toda la bajada; C lo movía entre páginas y
-    /// la página 2 salteaba registros.
-    fn bajar_partidos(&mut self) -> Result<(), Fallo> {
-        let inicial = self.cfg.cursor.clone();
-        let filtro = if inicial.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "&filter={}",
-                codificar(&format!("updated_at_client>\"{inicial}\""))
-            )
-        };
-        let mut cursor = inicial;
-        self.paginas(
-            COLECCION_PARTIDOS,
-            &filtro,
-            "updated_at_client",
-            |pasada, item| {
-                let actualizado = item["updated_at_client"].as_str().unwrap_or("");
-                if comparar_fechas(actualizado, &cursor) == Ordering::Greater {
-                    cursor = actualizado.to_string();
+        let actualizado = subida.cuerpo["updated_at_client"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        // Un POST rechazado por uuid repetido se repite una vez, ya con el GET.
+        for intento in 0..2 {
+            let remoto = self.buscar(entidad, uuid)?;
+            if let Some(remoto) = &remoto {
+                let marca = remoto["updated_at_client"].as_str().unwrap_or("");
+                if marca == actualizado {
+                    // Ya estaba subido.
+                    sync_repo::confirmar_subida(
+                        self.conn,
+                        entidad,
+                        uuid,
+                        &actualizado,
+                        &remoto["payload"],
+                        subida.hasta_id,
+                    )?;
+                    return Ok(());
                 }
-                pasada.bajar_partido(item)
-            },
-        )?;
-        self.cfg.cursor = cursor;
-        sync_repo::config_set(self.conn, "cursor", &self.cfg.cursor)?;
+                if Some(marca) != subida.sync_base.as_deref() {
+                    // Alguien subió en el medio: no se pisa.
+                    sync_repo::guardar_conflicto(self.conn, entidad, uuid, &subida.cuerpo, remoto)?;
+                    self.res.conflictos += 1;
+                    return Ok(());
+                }
+            }
+            let id = remoto.as_ref().and_then(|r| r["id"].as_str());
+            let envio = match self.enviar(entidad, id, &subida.cuerpo) {
+                Err(Fallo::Http(404, _)) if id.is_some() => {
+                    self.enviar(entidad, None, &subida.cuerpo)
+                }
+                otro => otro,
+            };
+            match envio {
+                Ok(()) => {
+                    sync_repo::confirmar_subida(
+                        self.conn,
+                        entidad,
+                        uuid,
+                        &actualizado,
+                        &subida.cuerpo["payload"],
+                        subida.hasta_id,
+                    )?;
+                    self.res.enviados += 1;
+                    return Ok(());
+                }
+                Err(Fallo::Http(400, cuerpo))
+                    if intento == 0 && cuerpo.contains("validation_not_unique") => {}
+                Err(fallo) => return Err(fallo),
+            }
+        }
+        Ok(())
+    }
+
+    /// Baja todo y después sube todo, en el orden del contrato (regla 7).
+    fn todo(&mut self) -> Result<(), Fallo> {
+        for entidad in Entidad::TODAS {
+            self.fase(|pasada| pasada.bajar(entidad))?;
+        }
+        for entidad in Entidad::TODAS {
+            self.fase(|pasada| pasada.subir(entidad))?;
+        }
         sync_repo::config_set(self.conn, "ultima_sync", &sync_repo::ahora_iso())?;
         Ok(())
     }
 
-    fn bajar_partido(&mut self, item: &Value) -> Result<(), Fallo> {
-        let Some(uuid) = item["uuid"].as_str().filter(|u| !u.is_empty()) else {
-            return Ok(());
-        };
-        if let Some(pendiente) = sync_repo::ultimo_pendiente(self.conn, uuid)? {
-            // También cambió acá: conflicto solo si el servidor es más nuevo.
-            let local = sync_repo::payload_partido(self.conn, uuid)?;
-            let local_actualizado = if pendiente.creado_en.is_empty() {
-                local
-                    .as_ref()
-                    .and_then(|p| p["actualizado_en"].as_str())
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                pendiente.creado_en.replace(' ', "T")
-            };
-            let remoto_actualizado = item["updated_at_client"].as_str().unwrap_or("");
-            if !remoto_actualizado.is_empty()
-                && !local_actualizado.is_empty()
-                && remoto_mas_nuevo(remoto_actualizado, &local_actualizado)
-            {
-                let local = local.unwrap_or_else(|| json!({"uuid": uuid}));
-                self.conflicto(uuid, &local, item)?;
-            }
-            return Ok(());
-        }
-        let borrado = item["deleted"] == Value::Bool(true);
-        match sync_repo::aplicar_partido(self.conn, item, false) {
-            Ok(true) if borrado => self.res.eliminados += 1,
-            Ok(true) => self.res.importados += 1,
-            Ok(false) => {}
-            Err(_) => self.res.errores += 1,
-        }
-        Ok(())
-    }
-
-    /// Baja camisetas y botines (`sync_entidades_bajar`).
-    fn bajar_entidades(&mut self) -> Result<(), Fallo> {
-        for entidad in [Entidad::Camiseta, Entidad::Botin] {
-            self.paginas(entidad.coleccion(), "", "updated", |pasada, item| {
-                match sync_repo::aplicar_entidad(pasada.conn, entidad, item) {
-                    Ok(Descarga::Importado) => pasada.res.importados += 1,
-                    Ok(Descarga::Eliminado) => pasada.res.eliminados += 1,
-                    Ok(Descarga::Omitido) => {}
-                    Err(_) => pasada.res.errores += 1,
-                }
-                Ok(())
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Sube camisetas, botines y lápidas (`sync_entidades_subir`): solo lo que
-    /// es más nuevo que la copia del servidor.
-    fn subir_entidades(&mut self) -> Result<(), Fallo> {
-        for entidad in [Entidad::Camiseta, Entidad::Botin] {
-            for fila in sync_repo::filas_entidad(self.conn, entidad)? {
-                let remoto = match self.buscar(entidad.coleccion(), &fila.uuid) {
-                    Ok(remoto) => remoto,
-                    Err(Fallo::Sesion) => return Err(Fallo::Sesion),
-                    Err(_) => {
-                        self.res.errores += 1;
-                        continue;
-                    }
-                };
-                if let Some(remoto) = &remoto
-                    && !remoto_mas_nuevo(
-                        &fila.actualizado,
-                        remoto["updated_at_client"].as_str().unwrap_or(""),
-                    )
-                {
-                    continue;
-                }
-                let registro = json!({
-                    "uuid": fila.uuid, "owner": self.cfg.user_id, "nombre": fila.nombre,
-                    "deleted": false, "payload": fila.payload,
-                    "updated_at_client": fila.actualizado,
-                });
-                let id = remoto.as_ref().and_then(|r| r["id"].as_str());
-                match self.enviar(entidad.coleccion(), id, &registro) {
-                    Ok(()) => self.res.enviados += 1,
-                    Err(Fallo::Sesion) => return Err(Fallo::Sesion),
-                    Err(_) => self.res.errores += 1,
-                }
-            }
-        }
-        for lapida in sync_repo::lapidas(self.conn)? {
-            let Some(entidad) = Entidad::desde_tabla(&lapida.entidad) else {
-                sync_repo::borrar_lapida(self.conn, lapida.id)?;
-                continue;
-            };
-            let envio = match self.buscar(entidad.coleccion(), &lapida.uuid) {
-                Ok(Some(remoto)) => {
-                    let cuerpo = json!({"deleted": true, "updated_at_client": lapida.creado_en});
-                    self.enviar(entidad.coleccion(), remoto["id"].as_str(), &cuerpo)
-                }
-                // Nunca llegó al servidor: nada que borrar.
-                Ok(None) => Ok(()),
-                Err(fallo) => Err(fallo),
-            };
-            match envio {
-                Ok(()) => {
-                    sync_repo::borrar_lapida(self.conn, lapida.id)?;
-                    self.res.enviados += 1;
-                }
-                Err(Fallo::Sesion) => return Err(Fallo::Sesion),
-                Err(_) => self.res.errores += 1,
-            }
-        }
-        Ok(())
-    }
-
-    /// Una fase; con 401/403 refresca el token una sola vez y la repite (C podía
+    /// Una fase; con 401 refresca el token una sola vez y la repite (C podía
     /// reintentar sin fin si el servidor seguía respondiendo 401).
-    fn fase(&mut self, correr: fn(&mut Self) -> Result<(), Fallo>) -> Result<(), Fallo> {
+    fn fase(&mut self, correr: impl Fn(&mut Self) -> Result<(), Fallo>) -> Result<(), Fallo> {
         match correr(self) {
             Err(Fallo::Sesion) if self.refrescar_token() => correr(self),
             otro => otro,
@@ -681,37 +552,8 @@ impl Pasada<'_> {
     }
 }
 
-/// Regla de conflicto: ¿la marca `a` es estrictamente más nueva que `b`?
-#[must_use]
-pub fn remoto_mas_nuevo(a: &str, b: &str) -> bool {
-    comparar_fechas(a, b) == Ordering::Greater
-}
-
-/// Registro de `partidos_sync` (`sync_registro_remoto`). Como en C,
-/// `camiseta_uuid` lleva el nombre de la camiseta.
-fn registro_remoto(payload: &Value, uuid: &str, owner: &str) -> Value {
-    let mut registro = json!({
-        "uuid": uuid,
-        "owner": owner,
-        "fecha": payload["fecha_hora"].as_str().unwrap_or("1970-01-01T00:00:00"),
-        "goles": payload["goles"].as_i64().unwrap_or(0),
-        "asistencias": payload["asistencias"].as_i64().unwrap_or(0),
-        "updated_at_client": payload["actualizado_en"].as_str().unwrap_or("1970-01-01T00:00:00"),
-        "deleted": false,
-        "payload": payload,
-    });
-    if let Some(rival) = payload["rival_nombre"].as_str() {
-        registro["rival"] = json!(rival);
-    }
-    if let Some(camiseta) = payload["camiseta_nombre"].as_str() {
-        registro["camiseta_uuid"] = json!(camiseta);
-    }
-    registro
-}
-
-/// Sincroniza cola y cambios remotos (`sync_ejecutar`): por cada servidor,
-/// sube partidos, baja y sube camisetas/botines y baja partidos. Si un servidor
-/// falla prueba el siguiente.
+/// Sincroniza (`sync_ejecutar`): por cada servidor, baja y sube las 4
+/// colecciones. Si un servidor falla prueba el siguiente.
 pub fn ejecutar(conn: &mut Connection) -> Result<Resultado, String> {
     sync_repo::preparar(conn).map_err(|e| e.to_string())?;
     let cfg = Config::cargar(conn).map_err(|e| e.to_string())?;
@@ -735,12 +577,7 @@ pub fn ejecutar(conn: &mut Connection) -> Result<Resultado, String> {
             cfg,
             res: &mut resultado,
         };
-        let completo = pasada
-            .fase(Pasada::subir_partidos)
-            .and_then(|()| pasada.fase(Pasada::bajar_entidades))
-            .and_then(|()| pasada.fase(Pasada::subir_entidades))
-            .and_then(|()| pasada.fase(Pasada::bajar_partidos));
-        match completo {
+        match pasada.todo() {
             Ok(()) => {
                 resultado.servidor = servidor;
                 return Ok(resultado);
@@ -754,26 +591,24 @@ pub fn ejecutar(conn: &mut Connection) -> Result<Resultado, String> {
     ))
 }
 
-/// Encola todo el historial y sincroniza (`sync_subir_todos`); el uuid evita duplicar.
+/// Encola todo y sincroniza ("Subir todo"); lo que no cambió no viaja.
 pub fn subir_todos(conn: &mut Connection) -> Result<Resultado, String> {
     sync_repo::preparar(conn).map_err(|e| e.to_string())?;
     sync_repo::encolar_todos(conn).map_err(|e| e.to_string())?;
     ejecutar(conn)
 }
 
-/// Resuelve el primer conflicto: conservar la copia local (se vuelve a subir) o
-/// la del servidor (se aplica forzada).
+/// Resuelve el primer conflicto: conservar la copia local (se vuelve a subir y
+/// pisa al servidor) o la del servidor (se aplica y se descarta lo local).
 pub fn resolver_conflicto(conn: &mut Connection, conservar_local: bool) -> Result<bool, DbError> {
     let Some(conflicto) = sync_repo::primer_conflicto(conn)? else {
         return Ok(false);
     };
     if conservar_local {
-        sync_repo::tocar_partido(conn, &conflicto.uuid)?;
+        sync_repo::resolver_con_local(conn, &conflicto)?;
     } else {
-        sync_repo::aplicar_partido(conn, &conflicto.remoto, true)?;
-        sync_repo::marcar_hecho(conn, &conflicto.uuid)?;
+        sync_repo::resolver_con_remoto(conn, &conflicto)?;
     }
-    sync_repo::borrar_conflicto(conn, conflicto.id)?;
     Ok(true)
 }
 
@@ -782,33 +617,44 @@ pub fn resolver_conflicto(conn: &mut Connection, conservar_local: bool) -> Resul
 pub struct Estado {
     /// Configuración (el token solo se usa para saber si hay sesión).
     pub config: Config,
-    /// Partidos pendientes de subir.
+    /// Filas pendientes de subir.
     pub pendientes: i64,
     /// Conflictos sin resolver.
     pub conflictos: i64,
-    /// Primer conflicto: (uuid, local, servidor) en una línea cada uno.
+    /// Primer conflicto: (entidad y uuid, local, servidor) en una línea cada uno.
     pub conflicto: Option<(String, String, String)>,
+}
+
+/// Una línea con la versión de un registro v2.
+fn resumen(entidad: Entidad, registro: &Value) -> String {
+    let marca = registro["updated_at_client"].as_str().unwrap_or("-");
+    if registro["deleted"] == Value::Bool(true) {
+        return format!("borrado · {marca}");
+    }
+    let payload = &registro["payload"];
+    let detalle = match entidad {
+        Entidad::Partido => format!(
+            "{} · goles {} · asist. {}",
+            payload["fecha_hora"].as_str().unwrap_or("-"),
+            payload["goles"].as_i64().unwrap_or(0),
+            payload["asistencias"].as_i64().unwrap_or(0)
+        ),
+        _ => payload["nombre"].as_str().unwrap_or("-").to_string(),
+    };
+    format!("{detalle} · {marca}")
 }
 
 /// Estado actual (`sync_menu_estado`).
 pub fn estado(conn: &Connection) -> Result<Estado, DbError> {
-    let resumen = |valor: &Value| {
-        format!(
-            "{} · goles {} · asist. {}",
-            valor["fecha_hora"].as_str().unwrap_or("-"),
-            valor["goles"].as_i64().unwrap_or(0),
-            valor["asistencias"].as_i64().unwrap_or(0)
-        )
-    };
     Ok(Estado {
         config: Config::cargar(conn)?,
         pendientes: sync_repo::contar_pendientes(conn)?,
         conflictos: sync_repo::contar_conflictos(conn)?,
         conflicto: sync_repo::primer_conflicto(conn)?.map(|c| {
             (
-                c.uuid,
-                resumen(&c.local),
-                resumen(c.remoto.get("payload").unwrap_or(&Value::Null)),
+                format!("{} {}", c.entidad.nombre(), c.uuid),
+                resumen(c.entidad, &c.local),
+                resumen(c.entidad, &c.remoto),
             )
         }),
     })
@@ -903,24 +749,8 @@ mod tests {
     }
 
     #[test]
-    fn regla_de_conflicto_estricta() {
-        assert!(remoto_mas_nuevo(
-            "2026-01-02T00:00:00",
-            "2026-01-01 23:59:59"
-        ));
-        assert!(!remoto_mas_nuevo(
-            "2026-01-01T10:00:00",
-            "2026-01-01 10:00:00"
-        ));
-        assert!(!remoto_mas_nuevo(
-            "2025-12-31T10:00:00",
-            "2026-01-01T10:00:00"
-        ));
-    }
-
-    #[test]
     fn codifica_el_filtro() {
-        assert_eq!(codificar("uuid='a-1'"), "uuid%3D%27a-1%27");
+        assert_eq!(codificar("uuid=\"a-1\""), "uuid%3D%22a-1%22");
     }
 
     // ------------------------------------------- PocketBase falso (sin red real)
@@ -1088,104 +918,123 @@ mod tests {
             !error.contains("tok"),
             "el token no aparece en el error: {error}"
         );
-        // El partido sigue en la cola para la próxima.
-        assert_eq!(sync_repo::contar_pendientes(db.conn()).unwrap(), 1);
+        // Cancha, camiseta y partido siguen en la cola para la próxima.
+        assert_eq!(sync_repo::contar_pendientes(db.conn()).unwrap(), 3);
+    }
+
+    fn es_lista(ruta: &str, coleccion: &str) -> bool {
+        ruta.contains(&format!("/{coleccion}/records?")) && ruta.contains("sort=updated,id")
     }
 
     #[test]
-    fn sube_la_cola_y_baja_partidos_y_camisetas() {
+    fn baja_y_despues_sube_las_cuatro_entidades_en_v2() {
         let pb = falso(|(metodo, ruta, auth, _)| {
             assert_eq!(auth, "tok", "cada petición lleva el token");
-            match (metodo.as_str(), ruta.as_str()) {
-                ("GET", r) if r.contains("/partidos_sync/records?page=1") => (
+            match metodo.as_str() {
+                "GET" if es_lista(ruta, "canchas_sync") && !ruta.contains("filter=") => (
                     200,
-                    json!({"totalPages": 1, "items": [{
-                        "uuid": "remoto-1", "updated_at_client": "2026-05-01T10:00:00",
-                        "deleted": false,
-                        "payload": {"fecha_hora": "2026-05-01T10:00:00", "goles": 4,
-                                    "asistencias": 1, "cancha_nombre": "Remota",
-                                    "camiseta_nombre": "Titular"}
+                    json!({"items": [{
+                        "id": "c9", "uuid": "can-remota", "updated": "2026-05-01 10:00:00.000Z",
+                        "updated_at_client": "2026-05-01T10:00:00.000Z", "deleted": false,
+                        "schema_version": 2, "payload": {"nombre": "Remota", "tipo_cancha": ["futbol_5"]}
                     }]})
                     .to_string(),
                 ),
-                ("GET", r) if r.contains("/camisetas_sync/records?page=1") => (
-                    200,
-                    json!({"totalPages": 1, "items": [{
-                        "id": "c9", "uuid": "cam-remota", "nombre": "Suplente",
-                        "updated": "2026-05-01 10:00:00.000Z",
-                        "updated_at_client": "2026-05-01T10:00:00.000Z",
-                        "deleted": false, "payload": {"nombre": "Suplente", "marca": "Adidas"}
-                    }]})
-                    .to_string(),
-                ),
-                ("GET", _) => vacio(),
-                ("POST", _) => (200, "{}".to_string()),
+                "GET" => vacio(),
+                "POST" => (200, r#"{"id":"nuevo"}"#.to_string()),
                 _ => (404, "{}".to_string()),
             }
         });
         let mut db = base_con_sesion(&pb.base);
         let resultado = ejecutar(db.conn_mut()).unwrap();
         assert_eq!(resultado.servidor, pb.base);
-        assert_eq!(resultado.errores, 0);
-        assert!(resultado.enviados >= 2, "partido + camiseta: {resultado:?}");
-        assert_eq!(resultado.importados, 2, "{resultado:?}");
+        assert_eq!(resultado.errores, 0, "{resultado:?}");
+        assert_eq!(resultado.importados, 1, "{resultado:?}");
+        assert_eq!(
+            resultado.enviados, 3,
+            "cancha, camiseta y partido: {resultado:?}"
+        );
         let conn = db.conn();
         assert_eq!(sync_repo::contar_pendientes(conn).unwrap(), 0);
-        let goles: i64 = conn
+        let tipo: i64 = conn
             .query_row(
-                "SELECT goles FROM partido WHERE uuid = 'remoto-1'",
+                "SELECT tipo_cancha_codigo FROM cancha WHERE uuid = 'can-remota'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(goles, 4);
-        let marca: String = conn
-            .query_row(
-                "SELECT marca FROM camiseta WHERE uuid = 'cam-remota'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(marca, "Adidas");
-        let cfg = Config::cargar(conn).unwrap();
-        assert_eq!(cfg.cursor, "2026-05-01T10:00:00");
-        assert!(!cfg.ultima_sync.is_empty());
+        assert_eq!(tipo, 5);
+        assert_eq!(
+            sync_repo::cursor(conn, Entidad::Cancha).unwrap(),
+            ("2026-05-01 10:00:00.000Z".to_string(), "c9".to_string())
+        );
+        assert!(!Config::cargar(conn).unwrap().ultima_sync.is_empty());
+
         let peticiones = pb.peticiones.lock().unwrap();
+        // Primero se baja todo (en el orden del contrato) y después se sube.
+        let listas: Vec<usize> = [
+            "canchas_sync",
+            "camisetas_sync",
+            "botines_sync",
+            "partidos_sync",
+        ]
+        .iter()
+        .map(|c| {
+            peticiones
+                .iter()
+                .position(|(_, r, _, _)| es_lista(r, c))
+                .unwrap()
+        })
+        .collect();
+        assert!(listas.windows(2).all(|par| par[0] < par[1]), "{listas:?}");
+        let primer_post = peticiones
+            .iter()
+            .position(|(m, _, _, _)| m == "POST")
+            .unwrap();
+        assert!(listas.iter().all(|i| *i < primer_post));
         let subida = peticiones
             .iter()
             .find(|(m, r, _, _)| m == "POST" && r.ends_with("/partidos_sync/records"))
             .expect("POST del partido");
         let registro: Value = serde_json::from_str(&subida.3).unwrap();
+        let cancha_uuid: String = conn
+            .query_row("SELECT uuid FROM cancha WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(registro["uuid"], "u-1");
         assert_eq!(registro["owner"], "usr1");
-        assert_eq!(registro["goles"], 2);
-        assert_eq!(registro["camiseta_uuid"], "Titular", "compatibilidad con C");
-        assert_eq!(registro["payload"]["cancha_nombre"], "La Bombonera");
+        assert_eq!(registro["schema_version"], 2);
+        assert_eq!(registro["deleted"], false);
+        assert_eq!(registro["payload"]["fecha_hora"], "2026-03-10T20:00");
+        assert_eq!(registro["payload"]["cancha_uuid"], json!(cancha_uuid));
+        assert_eq!(registro["payload"]["tipo_partido"], "amistoso");
+        assert!(registro.get("fecha").is_none(), "sin columnas v1");
+        assert!(registro["payload"].get("cancha_nombre").is_none());
+        let marca = registro["updated_at_client"].as_str().unwrap();
+        assert!(marca.ends_with('Z') && marca.len() == 24, "{marca}");
     }
 
     #[test]
-    fn servidor_mas_nuevo_deja_conflicto_y_se_resuelve() {
+    fn servidor_cambiado_deja_conflicto_y_se_resuelve() {
         let pb = falso(|(metodo, ruta, _, _)| match metodo.as_str() {
             "GET" if ruta.contains("/partidos_sync/records?filter=") => (
                 200,
                 json!({"items": [{
-                    "id": "r1", "uuid": "u-1", "updated_at_client": "2999-01-01T00:00:00",
-                    "deleted": false,
-                    "payload": {"uuid": "u-1", "fecha_hora": "2026-03-10T20:00:00", "goles": 7,
-                                "asistencias": 3, "cancha_nombre": "La Bombonera",
-                                "camiseta_nombre": "Titular"}
+                    "id": "r1", "uuid": "u-1", "updated_at_client": "2999-01-01T00:00:00.000Z",
+                    "deleted": false, "schema_version": 2,
+                    "payload": {"fecha_hora": "2026-03-10T20:00", "goles": 7, "asistencias": 3}
                 }]})
                 .to_string(),
             ),
             "GET" => vacio(),
-            _ => (200, "{}".to_string()),
+            _ => (200, r#"{"id":"x"}"#.to_string()),
         });
         let mut db = base_con_sesion(&pb.base);
         let resultado = ejecutar(db.conn_mut()).unwrap();
         assert_eq!(resultado.conflictos, 1, "{resultado:?}");
         let estado = estado(db.conn()).unwrap();
         assert_eq!(estado.conflictos, 1);
-        let (_, local, servidor) = estado.conflicto.unwrap();
+        let (titulo, local, servidor) = estado.conflicto.unwrap();
+        assert_eq!(titulo, "Partido u-1");
         assert!(
             local.contains("goles 2") && servidor.contains("goles 7"),
             "{local} / {servidor}"
@@ -1195,8 +1044,8 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(m, _, _, _)| m == "PATCH"),
-            "no pisa la copia más nueva del servidor"
+                .any(|(m, r, _, _)| m != "GET" && r.contains("/partidos_sync/")),
+            "no pisa la copia del servidor"
         );
         assert!(resolver_conflicto(db.conn_mut(), false).unwrap());
         let goles: i64 = db
@@ -1207,6 +1056,11 @@ mod tests {
             .unwrap();
         assert_eq!(goles, 7);
         assert_eq!(sync_repo::contar_conflictos(db.conn()).unwrap(), 0);
+        assert!(
+            sync_repo::pendientes(db.conn(), Entidad::Partido)
+                .unwrap()
+                .is_empty()
+        );
         assert!(!resolver_conflicto(db.conn_mut(), true).unwrap());
     }
 
@@ -1230,11 +1084,12 @@ mod tests {
         let mut db = base_con_sesion(&pb.base);
         let resultado = ejecutar(db.conn_mut()).unwrap();
         assert_eq!(resultado.errores, 1, "{resultado:?}");
+        assert_eq!(resultado.enviados, 2, "cancha y camiseta: {resultado:?}");
         assert_eq!(Config::cargar(db.conn()).unwrap().token, "nuevo");
         let (estado, error): (String, String) = db
             .conn()
             .query_row(
-                "SELECT estado, ultimo_error FROM sync_dirty WHERE uuid = 'u-1'",
+                "SELECT estado, ultimo_error FROM sync_dirty WHERE uuid = 'u-1' LIMIT 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

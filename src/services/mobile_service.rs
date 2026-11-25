@@ -14,7 +14,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 use crate::db::DbError;
-use crate::db::sync_repo::{clima_codigo, codigo_enum, dia_codigo, resultado_codigo};
 use crate::domain::cancha_codes::{decode_superficies, decode_tipos};
 use crate::domain::models::{Superficie, TipoCancha};
 use crate::services::export_service::ExportError;
@@ -600,6 +599,83 @@ pub fn sincronizar_pendientes(
         let _ = std::fs::remove_file(&ruta);
     }
     Ok(Some((importados, destino)))
+}
+
+// ------------------------------------------- Enumeraciones de partidos.json
+
+/// Código de una enumeración que llega como texto (exportadores de C) o como
+/// número (app móvil). Solo para `partidos.json`: el sync v2 usa texto canónico.
+fn codigo_enum(valor: &Value, desde_texto: fn(&str) -> i64) -> i64 {
+    valor
+        .as_i64()
+        .unwrap_or_else(|| valor.as_str().map_or(0, desde_texto))
+}
+
+fn resultado_codigo(texto: &str) -> i64 {
+    match texto.to_lowercase().as_str() {
+        "victoria" | "1" => 1,
+        "empate" | "2" => 2,
+        "derrota" | "3" => 3,
+        _ => 0,
+    }
+}
+
+/// Franja horaria de C: los textos de `dia_to_text` (1 Madrugada … 6 Noche),
+/// con o sin tildes, o el número.
+fn dia_codigo(texto: &str) -> i64 {
+    match texto.trim().to_lowercase().as_str() {
+        "madrugada" => 1,
+        "manana" | "mañana" => 2,
+        "mediodia" | "mediodía" => 3,
+        "tarde" => 4,
+        "atardecer" => 5,
+        "noche" => 6,
+        otro => otro
+            .parse()
+            .ok()
+            .filter(|n| (0..=6).contains(n))
+            .unwrap_or(0),
+    }
+}
+
+const CLIMAS: [&str; 12] = [
+    "Despejado",
+    "Nublado",
+    "Lluvia",
+    "Ventoso",
+    "Mucho Calor",
+    "Mucho Frio",
+    "Frio",
+    "Calor",
+    "Llovizna leve",
+    "Lluvia Moderada",
+    "Lluvia fuerte",
+    "Cancha inundada",
+];
+
+fn clima_codigo(texto: &str) -> i64 {
+    if let Some(posicion) = CLIMAS
+        .iter()
+        .position(|clima| clima.eq_ignore_ascii_case(texto))
+    {
+        return posicion as i64 + 1;
+    }
+    // Nombres usados por la app móvil.
+    for (parte, codigo) in [
+        ("Despejado", 1),
+        ("Soleado", 1),
+        ("Nublado", 2),
+        ("nubes", 2),
+        ("Llovizna", 9),
+        ("Lluvia", 3),
+        ("Tormenta", 11),
+        ("Nieve", 7),
+    ] {
+        if texto.contains(parte) {
+            return codigo;
+        }
+    }
+    0
 }
 
 #[cfg(test)]

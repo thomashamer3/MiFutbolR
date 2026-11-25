@@ -118,8 +118,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
 pub fn draw_conflicto(frame: &mut Frame, area: Rect, app: &App) {
     let colors = palette(app.settings.theme);
     let lineas = match &app.sync_estado.conflicto {
-        Some((uuid, local, servidor)) => vec![
-            Line::from(format!("Partido {uuid}")),
+        Some((titulo, local, servidor)) => vec![
+            Line::from(titulo.clone()),
             Line::from(""),
             Line::from(format!("Local:    {local}")),
             Line::from(format!("Servidor: {servidor}")),

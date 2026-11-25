@@ -1,11 +1,14 @@
-//! Parte local de la sincronización con PocketBase (port de `sync_queue.c`, la
-//! mitad sin red de `sync.c` y de `sync_entidades.c`): configuración, cola,
-//! conflictos, armado de payloads y aplicación de registros remotos.
+//! Parte local de la sincronización con PocketBase según el contrato v2
+//! (`MiFutbolServidor/CONTRATO_SYNC.md`): configuración, cola, conflictos,
+//! serialización y parseo de payloads, y aplicación de registros remotos.
 //!
-//! Las escrituras que vienen del servidor van en una transacción con el
-//! deshacer suspendido: no son acciones del usuario.
-
-use std::cmp::Ordering;
+//! - Cada entidad (cancha, camiseta, botín y partido) tiene una tabla de claves
+//!   `(clave JSON, columna local, códec)`: parsear y serializar salen de ahí.
+//! - Al subir se parte de `sync_payload` y una clave conocida solo se reescribe
+//!   si el valor local difiere del que da parsear el valor preservado (regla de
+//!   no degradar).
+//! - Lo que viene del servidor se aplica con el deshacer suspendido y con
+//!   `sync_control.aplicando = 1`: no entra al Ctrl+Z ni encola nada.
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -13,27 +16,31 @@ use serde_json::{Map, Value, json};
 
 use super::error::DbError;
 use super::partido_repo;
+use crate::domain::cancha_codes::{
+    decode_superficies, decode_tipos, encode_superficies, encode_tipos,
+};
+use crate::domain::models::{Superficie, TipoCancha};
+
+/// Versión del contrato que se escribe en `schema_version`.
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// UUID v4 generado en SQL (mismo formato que `sync_entidades.c`).
 const UUID_SQL: &str = "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || \
      substr(hex(randomblob(2)), 2) || '-' || substr('89ab', abs(random()) % 4 + 1, 1) || \
      substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))";
 
-/// Marca de tiempo local ISO (`sync_ahora` de C).
+/// Marca local legible (última sincronización en pantalla).
 #[must_use]
 pub fn ahora_iso() -> String {
     crate::domain::dates::ahora_fmt("%Y-%m-%dT%H:%M:%S")
 }
 
-/// Compara marcas ISO aceptando 'T' o espacio como separador (`sync_comparar_fechas`).
+/// Marca UTC del contrato: `YYYY-MM-DDTHH:MM:SS.sssZ` (regla 2).
 #[must_use]
-pub fn comparar_fechas(a: &str, b: &str) -> Ordering {
-    a.replacen('T', " ", 1).cmp(&b.replacen('T', " ", 1))
-}
-
-/// "AAAA-MM-DD HH:MM:SS" → "AAAA-MM-DDTHH:MM:SS".
-fn a_iso(texto: &str) -> String {
-    texto.replace(' ', "T")
+pub fn ahora_utc() -> String {
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 // ------------------------------------------------------------ Configuración
@@ -62,120 +69,875 @@ pub fn config_set(conn: &Connection, clave: &str, valor: &str) -> Result<(), DbE
     Ok(())
 }
 
-/// Completa uuid y `updated_at` faltantes y compacta la cola (`sync_init_db`).
-/// El uuid nuevo de un partido lo encola por el trigger de UPDATE.
+/// Cursor de bajada de la entidad: (`updated`, `id`) del último registro
+/// aplicado, tal como los devolvió PocketBase. Vacíos la primera vez.
+pub fn cursor(conn: &Connection, entidad: Entidad) -> Result<(String, String), DbError> {
+    Ok((
+        config_get(conn, &format!("cursor_updated:{}", entidad.coleccion()))?,
+        config_get(conn, &format!("cursor_id:{}", entidad.coleccion()))?,
+    ))
+}
+
+fn guardar_cursor(
+    conn: &Connection,
+    entidad: Entidad,
+    updated: &str,
+    id: &str,
+) -> Result<(), DbError> {
+    config_set(
+        conn,
+        &format!("cursor_updated:{}", entidad.coleccion()),
+        updated,
+    )?;
+    config_set(conn, &format!("cursor_id:{}", entidad.coleccion()), id)
+}
+
+/// Olvida los cursores de todas las colecciones (otra sesión, otro servidor).
+pub fn borrar_cursores(conn: &Connection) -> Result<(), DbError> {
+    conn.execute("DELETE FROM sync_config WHERE clave LIKE 'cursor%'", [])?;
+    Ok(())
+}
+
+/// Suspende (o reanuda) el deshacer y la cola: lo que se escribe no es una
+/// acción del usuario.
+fn modo_remoto(conn: &Connection, activo: bool) -> Result<(), DbError> {
+    let valor = i64::from(activo);
+    conn.execute(
+        "UPDATE undo_control SET suspendido = ?1 WHERE id = 1",
+        [valor],
+    )?;
+    conn.execute(
+        "UPDATE sync_control SET aplicando = ?1 WHERE id = 1",
+        [valor],
+    )?;
+    Ok(())
+}
+
+/// Antes de sincronizar: uuid para las filas nuevas (y para su entrada en la
+/// cola) y encola las filas que el servidor nunca confirmó (`sync_base` nulo).
 pub fn preparar(conn: &mut Connection) -> Result<(), DbError> {
     let tx = conn.transaction()?;
-    tx.execute("UPDATE undo_control SET suspendido = 1 WHERE id = 1", [])?;
-    for tabla in ["partido", "camiseta", "botin"] {
+    modo_remoto(&tx, true)?;
+    for entidad in Entidad::TODAS {
+        let tabla = entidad.tabla();
         tx.execute(
             &format!("UPDATE {tabla} SET uuid = {UUID_SQL} WHERE uuid IS NULL OR TRIM(uuid) = ''"),
             [],
         )?;
+        tx.execute(
+            &format!(
+                "UPDATE sync_dirty SET uuid = (SELECT uuid FROM {tabla} WHERE id = sync_dirty.partido_id)
+                  WHERE entidad = ?1 AND (uuid IS NULL OR TRIM(uuid) = '')"
+            ),
+            [tabla],
+        )?;
     }
-    tx.execute(
-        "UPDATE camiseta SET updated_at = COALESCE(NULLIF(created_at, ''), datetime('now','localtime'))
-          WHERE updated_at = ''",
-        [],
-    )?;
-    tx.execute(
-        "UPDATE botin SET updated_at = datetime('now','localtime') WHERE updated_at = ''",
-        [],
-    )?;
+    // Filas borradas antes de tener uuid: nunca llegaron al servidor.
     tx.execute(
         "DELETE FROM sync_dirty WHERE uuid IS NULL OR TRIM(uuid) = ''",
         [],
     )?;
-    tx.execute(
-        "DELETE FROM sync_dirty WHERE id NOT IN (
-            SELECT MIN(id) FROM sync_dirty GROUP BY uuid, operacion, estado)",
-        [],
-    )?;
-    tx.execute("UPDATE undo_control SET suspendido = 0 WHERE id = 1", [])?;
+    encolar(&tx, "sync_base IS NULL")?;
+    modo_remoto(&tx, false)?;
     tx.commit()?;
     Ok(())
 }
 
-// --------------------------------------------------------------------- Cola
-
-/// Operación pendiente de la cola local.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Pendiente {
-    /// Id de la fila de la cola.
-    pub id: i64,
-    /// Uuid del partido.
-    pub uuid: String,
-    /// `upsert` o `eliminar`.
-    pub operacion: String,
-    /// Cuándo se encoló (hora local).
-    pub creado_en: String,
+/// Encola las filas que cumplen `condicion` y no tienen pendiente, con la marca
+/// de su última versión (no la de ahora: encolar no es modificar).
+fn encolar(conn: &Connection, condicion: &str) -> Result<usize, DbError> {
+    let mut total = 0;
+    for entidad in Entidad::TODAS {
+        let tabla = entidad.tabla();
+        let sin_marcador = entidad
+            .marcador()
+            .map_or_else(String::new, |nombre| format!("AND nombre <> '{nombre}'"));
+        total += conn.execute(
+            &format!(
+                "INSERT INTO sync_dirty (entidad, partido_id, uuid, operacion, estado, creado_en)
+                 SELECT ?1, id, uuid, 'upsert', 'pendiente',
+                        COALESCE(NULLIF(actualizado_en, ''), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                   FROM {tabla} t
+                  WHERE {condicion} {sin_marcador} AND uuid IS NOT NULL AND TRIM(uuid) <> ''
+                    AND NOT EXISTS (SELECT 1 FROM sync_dirty d
+                                     WHERE d.entidad = ?1 AND d.uuid = t.uuid)"
+            ),
+            [tabla],
+        )?;
+    }
+    Ok(total)
 }
 
-fn pendiente_de(row: &rusqlite::Row<'_>) -> rusqlite::Result<Pendiente> {
-    Ok(Pendiente {
-        id: row.get(0)?,
-        uuid: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-        operacion: row.get(2)?,
-        creado_en: row.get(3)?,
+/// Encola todas las filas con uuid ("Subir todo"): las que no cambiaron desde la
+/// última sync no viajan.
+pub fn encolar_todos(conn: &Connection) -> Result<usize, DbError> {
+    encolar(conn, "1")
+}
+
+// --------------------------------------------------------------- Entidades
+
+/// Entidad sincronizada. El orden de [`Entidad::TODAS`] es el del contrato.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entidad {
+    /// `canchas_sync`.
+    Cancha,
+    /// `camisetas_sync`.
+    Camiseta,
+    /// `botines_sync`.
+    Botin,
+    /// `partidos_sync`.
+    Partido,
+}
+
+/// Columna de `partido_meta` que viaja con el partido.
+const FAVORITO: &str = "partido_meta.favorito";
+
+/// Conversión entre una clave JSON del contrato y su columna local.
+#[derive(Debug, Clone, Copy)]
+enum Codec {
+    /// string, defecto `""`.
+    Texto,
+    /// integer con defecto.
+    Entero(i64),
+    /// integer|null; local `-1` = null.
+    EnteroNulo,
+    /// integer|null; local `NULL`.
+    EnteroOpcional,
+    /// number|null; local `REAL` o `NULL`.
+    Real,
+    /// boolean con defecto; local 0/1.
+    Bool(bool),
+    /// boolean|null; local 1 = sí, 2 = no, 0 = null (sección 3.11).
+    TriEstado,
+    /// Texto canónico ↔ código local; null o desconocido = código por defecto.
+    Enum(&'static [(i64, &'static str)], i64),
+    /// `futbol_N`|null ↔ "F5"/"F7"/"F8"/"F11".
+    Formato,
+    /// `YYYY-MM-DDTHH:MM` ↔ `YYYY-MM-DD HH:MM:SS` (regla 3).
+    FechaHora,
+    /// Etiquetas separadas por coma sin espacios.
+    Tags,
+    /// array<tipo_cancha> ↔ código de C (`cancha_codes`).
+    Tipos,
+    /// array<superficie> ↔ código de C.
+    Superficies,
+    /// uuid ↔ id local de la tabla; el marcador es la fila "Sin X" de una FK NOT NULL.
+    Relacion(&'static str, Option<&'static str>),
+}
+
+type Clave = (&'static str, &'static str, Codec);
+
+const RESULTADO: &[(i64, &str)] = &[(1, "victoria"), (2, "empate"), (3, "derrota")];
+const TIPO_PARTIDO: &[(i64, &str)] = &[(1, "amistoso"), (2, "torneo"), (3, "entrenamiento")];
+const TARJETA: &[(i64, &str)] = &[(1, "ninguna"), (2, "amarilla"), (3, "roja")];
+const ESTADO_CANCHA: &[(i64, &str)] = &[
+    (1, "excelente"),
+    (2, "buena"),
+    (3, "regular"),
+    (4, "mala"),
+    (5, "pesima"),
+];
+const CLIMA: &[(i64, &str)] = &[
+    (1, "despejado"),
+    (2, "nublado"),
+    (3, "lluvia"),
+    (4, "ventoso"),
+    (5, "mucho_calor"),
+    (6, "mucho_frio"),
+    (7, "frio"),
+    (8, "calor"),
+    (9, "llovizna_leve"),
+    (10, "lluvia_moderada"),
+    (11, "lluvia_fuerte"),
+    (12, "cancha_inundada"),
+];
+const DIA: &[(i64, &str)] = &[
+    (1, "madrugada"),
+    (2, "manana"),
+    (3, "mediodia"),
+    (4, "tarde"),
+    (5, "atardecer"),
+    (6, "noche"),
+];
+/// `parcial` no existe en R: degrada a `no_se` (código 2, el defecto).
+const TECHADA: &[(i64, &str)] = &[(1, "si"), (0, "no"), (2, "no_se")];
+const TIPOS_CANCHA: &[(i64, &str)] = &[
+    (5, "futbol_5"),
+    (7, "futbol_7"),
+    (8, "futbol_8"),
+    (11, "futbol_11"),
+    (99, "otro"),
+];
+/// `tierra` no existe en R: degrada a `otra` al parsear.
+const SUPERFICIES: &[(i64, &str)] = &[
+    (1, "natural"),
+    (2, "sintetico"),
+    (3, "cemento"),
+    (4, "otra"),
+];
+const FORMATOS: &[(&str, &str)] = &[
+    ("F5", "futbol_5"),
+    ("F7", "futbol_7"),
+    ("F8", "futbol_8"),
+    ("F11", "futbol_11"),
+];
+
+const CLAVES_CANCHA: &[Clave] = &[
+    ("nombre", "nombre", Codec::Texto),
+    ("telefono", "telefono", Codec::Texto),
+    ("direccion", "direccion", Codec::Texto),
+    ("localidad", "localidad", Codec::Texto),
+    ("latitud", "latitud", Codec::Real),
+    ("longitud", "longitud", Codec::Real),
+    ("tipo_cancha", "tipo_cancha_codigo", Codec::Tipos),
+    ("superficie", "superficie_codigo", Codec::Superficies),
+    (
+        "techada_estado",
+        "techada_estado_codigo",
+        Codec::Enum(TECHADA, 2),
+    ),
+    ("tiene_iluminacion", "tiene_iluminacion", Codec::Bool(false)),
+    (
+        "horario_apertura_min",
+        "horario_apertura_min",
+        Codec::EnteroNulo,
+    ),
+    (
+        "horario_cierre_min",
+        "horario_cierre_min",
+        Codec::EnteroNulo,
+    ),
+    (
+        "precio_hora_dia_centavos",
+        "precio_hora_dia_centavos",
+        Codec::Entero(0),
+    ),
+    (
+        "precio_hora_noche_centavos",
+        "precio_hora_noche_centavos",
+        Codec::Entero(0),
+    ),
+    ("tiene_vestuarios", "tiene_vestuarios", Codec::Bool(false)),
+    ("tiene_duchas", "tiene_duchas", Codec::Bool(false)),
+    ("tiene_buffet", "tiene_buffet", Codec::Bool(false)),
+    (
+        "tiene_estacionamiento",
+        "tiene_estacionamiento",
+        Codec::Bool(false),
+    ),
+    ("cantidad_canchas", "cantidad_canchas", Codec::Entero(1)),
+    ("tiene_grabacion", "tiene_grabacion", Codec::Bool(false)),
+    ("tiene_marcador", "tiene_marcador", Codec::TriEstado),
+    ("estado", "estado", Codec::Texto),
+    ("descripcion", "descripcion", Codec::Texto),
+    ("contacto_alt", "contacto_alt", Codec::Texto),
+    ("activa", "activa", Codec::Bool(true)),
+];
+
+const CLAVES_CAMISETA: &[Clave] = &[
+    ("nombre", "nombre", Codec::Texto),
+    ("color_principal", "color_principal", Codec::Texto),
+    ("color_secundario", "color_secundario", Codec::Texto),
+    ("marca", "marca", Codec::Texto),
+    ("modelo", "modelo", Codec::Texto),
+    ("temporada", "temporada", Codec::Texto),
+    ("estado_fisico", "estado_fisico", Codec::Texto),
+    ("fecha_compra", "fecha_compra", Codec::Texto),
+    ("costo_centavos", "costo_centavos", Codec::Entero(0)),
+    ("observaciones", "observaciones", Codec::Texto),
+    ("proveedor", "proveedor", Codec::Texto),
+    ("fue_regalo", "fue_regalo", Codec::Bool(false)),
+    ("regalo_de", "regalo_de", Codec::Texto),
+    ("activa", "activa", Codec::Bool(true)),
+];
+
+const CLAVES_BOTIN: &[Clave] = &[
+    ("nombre", "nombre", Codec::Texto),
+    ("marca", "marca", Codec::Texto),
+    ("modelo", "modelo", Codec::Texto),
+    ("talla", "talla", Codec::Texto),
+    ("superficie", "superficie", Codec::Texto),
+    ("estado_fisico", "estado_fisico", Codec::Texto),
+    ("fecha_compra", "fecha_compra", Codec::Texto),
+    ("costo_centavos", "costo_centavos", Codec::Entero(0)),
+    ("activa", "activa", Codec::Bool(true)),
+];
+
+const CLAVES_PARTIDO: &[Clave] = &[
+    ("fecha_hora", "fecha_hora", Codec::FechaHora),
+    ("goles", "goles", Codec::Entero(0)),
+    ("asistencias", "asistencias", Codec::Entero(0)),
+    (
+        "cancha_uuid",
+        "cancha_id",
+        Codec::Relacion("cancha", Some("Sin cancha")),
+    ),
+    (
+        "camiseta_uuid",
+        "camiseta_id",
+        Codec::Relacion("camiseta", Some("Sin camiseta")),
+    ),
+    ("botin_uuid", "botin_id", Codec::Relacion("botin", None)),
+    ("resultado", "resultado", Codec::Enum(RESULTADO, 0)),
+    ("goles_equipo", "goles_equipo", Codec::EnteroNulo),
+    ("goles_rival", "goles_rival", Codec::EnteroNulo),
+    ("diferencia_gol", "diferencia_gol", Codec::Entero(0)),
+    ("goles_en_contra", "goles_en_contra", Codec::Entero(0)),
+    (
+        "atajaste_todo_el_partido",
+        "atajaste_todo_el_partido",
+        Codec::TriEstado,
+    ),
+    ("tipo_partido", "tipo_partido", Codec::Enum(TIPO_PARTIDO, 1)),
+    ("rival_nombre", "rival_nombre", Codec::Texto),
+    ("tipo_rival", "tipo_rival", Codec::Texto),
+    ("formato_partido", "formato_partido", Codec::Formato),
+    ("posicion_jugada", "posicion_jugada", Codec::Texto),
+    ("minutos_jugados", "minutos_jugados", Codec::Entero(0)),
+    (
+        "rendimiento_general",
+        "rendimiento_general",
+        Codec::Entero(0),
+    ),
+    ("cansancio", "cansancio", Codec::Entero(0)),
+    ("estado_animo", "estado_animo", Codec::Entero(0)),
+    ("intensidad", "intensidad", Codec::Entero(0)),
+    ("esfuerzo_percibido", "esfuerzo_percibido", Codec::Entero(0)),
+    ("rating_tecnico", "rating_tecnico", Codec::Entero(0)),
+    ("rating_fisico", "rating_fisico", Codec::Entero(0)),
+    ("rating_mental", "rating_mental", Codec::Entero(0)),
+    ("dolor_fisico", "dolor_fisico", Codec::Entero(0)),
+    ("arbitraje_score", "arbitraje_score", Codec::Entero(0)),
+    ("arbitraje", "arbitraje", Codec::Texto),
+    ("condicion_cancha", "condicion_cancha", Codec::Texto),
+    (
+        "estado_cancha",
+        "estado_cancha",
+        Codec::Enum(ESTADO_CANCHA, 0),
+    ),
+    ("clima", "clima", Codec::Enum(CLIMA, 0)),
+    ("dia", "dia", Codec::Enum(DIA, 0)),
+    ("tarjeta", "tarjeta", Codec::Enum(TARJETA, 1)),
+    ("precio_centavos", "precio_centavos", Codec::Entero(0)),
+    ("comentario_personal", "comentario_personal", Codec::Texto),
+    ("lo_mejor", "lo_mejor", Codec::Texto),
+    ("que_mejorar", "que_mejorar", Codec::Texto),
+    ("eventos_clave", "eventos_clave", Codec::Texto),
+    ("tags", "tags", Codec::Tags),
+    ("goles_detalle", "goles_detalle", Codec::Texto),
+    ("asistencias_detalle", "asistencias_detalle", Codec::Texto),
+    ("temperatura_c", "temperatura_c", Codec::Real),
+    ("apparent_temp_c", "apparent_temp_c", Codec::Real),
+    ("precip_mm", "precip_mm", Codec::Real),
+    ("wind_kmh", "wind_kmh", Codec::Real),
+    ("weather_code", "weather_code", Codec::EnteroOpcional),
+    ("clima_json", "clima_json", Codec::Texto),
+    ("favorito", FAVORITO, Codec::Bool(false)),
+];
+
+impl Entidad {
+    /// Orden de bajada y subida (regla 7).
+    pub const TODAS: [Self; 4] = [Self::Cancha, Self::Camiseta, Self::Botin, Self::Partido];
+
+    /// Tabla local.
+    #[must_use]
+    pub const fn tabla(self) -> &'static str {
+        match self {
+            Self::Cancha => "cancha",
+            Self::Camiseta => "camiseta",
+            Self::Botin => "botin",
+            Self::Partido => "partido",
+        }
+    }
+
+    /// Colección de PocketBase.
+    #[must_use]
+    pub const fn coleccion(self) -> &'static str {
+        match self {
+            Self::Cancha => "canchas_sync",
+            Self::Camiseta => "camisetas_sync",
+            Self::Botin => "botines_sync",
+            Self::Partido => "partidos_sync",
+        }
+    }
+
+    /// Nombre para la pantalla.
+    #[must_use]
+    pub const fn nombre(self) -> &'static str {
+        match self {
+            Self::Cancha => "Cancha",
+            Self::Camiseta => "Camiseta",
+            Self::Botin => "Botín",
+            Self::Partido => "Partido",
+        }
+    }
+
+    /// Entidad de una tabla local.
+    #[must_use]
+    pub fn desde_tabla(tabla: &str) -> Option<Self> {
+        Self::TODAS.into_iter().find(|e| e.tabla() == tabla)
+    }
+
+    const fn claves(self) -> &'static [Clave] {
+        match self {
+            Self::Cancha => CLAVES_CANCHA,
+            Self::Camiseta => CLAVES_CAMISETA,
+            Self::Botin => CLAVES_BOTIN,
+            Self::Partido => CLAVES_PARTIDO,
+        }
+    }
+
+    const fn obligatorias(self) -> &'static [&'static str] {
+        match self {
+            Self::Partido => &["fecha_hora", "goles", "asistencias"],
+            _ => &["nombre"],
+        }
+    }
+
+    /// Fila "Sin X" que ocupa una FK NOT NULL sin relación (regla 10). No se
+    /// sincroniza.
+    const fn marcador(self) -> Option<&'static str> {
+        match self {
+            Self::Cancha => Some("Sin cancha"),
+            Self::Camiseta => Some("Sin camiseta"),
+            _ => None,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Códecs
+
+fn codigo_de(tabla: &[(i64, &str)], texto: &str) -> Option<i64> {
+    tabla.iter().find(|(_, t)| *t == texto).map(|(c, _)| *c)
+}
+
+fn texto_de(tabla: &'static [(i64, &'static str)], codigo: i64) -> Option<&'static str> {
+    tabla.iter().find(|(c, _)| *c == codigo).map(|(_, t)| *t)
+}
+
+/// Códigos de un array de enums (los desconocidos se ignoran).
+fn codigos(valor: &Value, tabla: &[(i64, &str)], alias: &[(&str, i64)]) -> Vec<i64> {
+    valor
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|texto| {
+            codigo_de(tabla, texto).or_else(|| {
+                alias
+                    .iter()
+                    .find(|(nombre, _)| *nombre == texto)
+                    .map(|(_, c)| *c)
+            })
+        })
+        .collect()
+}
+
+/// "a, b,,c" → "a,b,c".
+fn normalizar_tags(texto: &str) -> String {
+    texto
+        .split(',')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// "AAAA-MM-DDTHH:MM" → "AAAA-MM-DD HH:MM:00" (formato de la tabla).
+fn fecha_local(texto: &str) -> String {
+    let mut fecha = texto.replacen('T', " ", 1);
+    if fecha.len() == 16 {
+        fecha.push_str(":00");
+    }
+    fecha
+}
+
+/// "AAAA-MM-DD HH:MM:SS" → "AAAA-MM-DDTHH:MM" (sin segundos ni zona).
+fn fecha_canonica(texto: &str) -> String {
+    texto.get(..16).unwrap_or(texto).replacen(' ', "T", 1)
+}
+
+fn es_fecha_hora(texto: &str) -> bool {
+    texto.len() == 16
+        && texto.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 => b == b':',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+/// 5/7/8/11 a partir de "F5", "Futbol 7", ... (`formato_numero` de C).
+fn formato_numero(texto: &str) -> i64 {
+    // "11" antes que "1": C probaba "5", "7", "8" y luego "11".
+    [("11", 11), ("5", 5), ("7", 7), ("8", 8)]
+        .into_iter()
+        .find(|(parte, _)| texto.contains(parte))
+        .map_or(0, |(_, numero)| numero)
+}
+
+/// Id local de un uuid relacionado; sin relación (o pendiente), el marcador
+/// "Sin X" si la FK es NOT NULL (se crea solo si `crear`) o `NULL`.
+fn relacion_id(
+    conn: &Connection,
+    tabla: &str,
+    marcador: Option<&str>,
+    uuid: Option<&str>,
+    crear: bool,
+) -> Result<SqlValue, DbError> {
+    if let Some(uuid) = uuid.filter(|u| !u.is_empty())
+        && let Some(id) = conn
+            .query_row(
+                &format!("SELECT id FROM {tabla} WHERE uuid = ?1"),
+                [uuid],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+    {
+        return Ok(SqlValue::Integer(id));
+    }
+    let Some(nombre) = marcador else {
+        return Ok(SqlValue::Null);
+    };
+    if let Some(id) = conn
+        .query_row(
+            &format!("SELECT id FROM {tabla} WHERE nombre = ?1 ORDER BY id LIMIT 1"),
+            [nombre],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+    {
+        return Ok(SqlValue::Integer(id));
+    }
+    if !crear {
+        return Ok(SqlValue::Null);
+    }
+    conn.execute(
+        &format!("INSERT INTO {tabla} (nombre, activa) VALUES (?1, 1)"),
+        [nombre],
+    )?;
+    Ok(SqlValue::Integer(conn.last_insert_rowid()))
+}
+
+/// Valor local de una clave JSON (parsear).
+fn desde_json(
+    conn: &Connection,
+    codec: Codec,
+    valor: &Value,
+    crear: bool,
+) -> Result<SqlValue, DbError> {
+    use SqlValue::{Integer, Null, Real, Text};
+    Ok(match codec {
+        Codec::Texto => Text(valor.as_str().unwrap_or("").to_string()),
+        Codec::Entero(defecto) => Integer(valor.as_i64().unwrap_or(defecto)),
+        Codec::EnteroNulo => Integer(valor.as_i64().unwrap_or(-1)),
+        Codec::EnteroOpcional => valor.as_i64().map_or(Null, Integer),
+        Codec::Real => valor.as_f64().map_or(Null, Real),
+        Codec::Bool(defecto) => Integer(i64::from(valor.as_bool().unwrap_or(defecto))),
+        Codec::TriEstado => Integer(match valor.as_bool() {
+            Some(true) => 1,
+            Some(false) => 2,
+            None => 0,
+        }),
+        Codec::Enum(tabla, defecto) => Integer(
+            valor
+                .as_str()
+                .and_then(|texto| codigo_de(tabla, texto))
+                .unwrap_or(defecto),
+        ),
+        Codec::Formato => Text(
+            valor
+                .as_str()
+                .and_then(|texto| FORMATOS.iter().find(|(_, c)| *c == texto))
+                .map_or_else(String::new, |(local, _)| (*local).to_string()),
+        ),
+        Codec::FechaHora => Text(fecha_local(valor.as_str().unwrap_or(""))),
+        Codec::Tags => Text(normalizar_tags(valor.as_str().unwrap_or(""))),
+        Codec::Tipos => {
+            let tipos: Vec<TipoCancha> = codigos(valor, TIPOS_CANCHA, &[])
+                .into_iter()
+                .filter_map(|c| TipoCancha::from_i64(c).ok())
+                .collect();
+            Integer(encode_tipos(&tipos))
+        }
+        Codec::Superficies => {
+            let superficies: Vec<Superficie> = codigos(valor, SUPERFICIES, &[("tierra", 4)])
+                .into_iter()
+                .filter_map(|c| Superficie::from_i64(c).ok())
+                .collect();
+            Integer(encode_superficies(&superficies))
+        }
+        Codec::Relacion(tabla, marcador) => {
+            relacion_id(conn, tabla, marcador, valor.as_str(), crear)?
+        }
     })
 }
 
-/// Próxima operación pendiente o con error cuyo id supere `despues_de`.
-pub fn siguiente_pendiente(
+/// Valor canónico de una columna local (serializar).
+fn a_json(conn: &Connection, codec: Codec, local: &SqlValue) -> Result<Value, DbError> {
+    let entero = match local {
+        SqlValue::Integer(n) => Some(*n),
+        _ => None,
+    };
+    let texto = match local {
+        SqlValue::Text(t) => t.as_str(),
+        _ => "",
+    };
+    Ok(match codec {
+        Codec::Texto => json!(texto),
+        Codec::Tags => json!(normalizar_tags(texto)),
+        Codec::Entero(defecto) => json!(entero.unwrap_or(defecto)),
+        Codec::EnteroNulo => entero.filter(|n| *n >= 0).map_or(Value::Null, |n| json!(n)),
+        Codec::EnteroOpcional => entero.map_or(Value::Null, |n| json!(n)),
+        Codec::Real => match local {
+            SqlValue::Real(f) => json!(f),
+            SqlValue::Integer(n) => json!(*n as f64),
+            _ => Value::Null,
+        },
+        Codec::Bool(defecto) => json!(entero.map_or(defecto, |n| n != 0)),
+        Codec::TriEstado => match entero {
+            Some(1) => json!(true),
+            Some(2) => json!(false),
+            _ => Value::Null,
+        },
+        Codec::Enum(tabla, _) => entero
+            .and_then(|codigo| texto_de(tabla, codigo))
+            .map_or(Value::Null, |t| json!(t)),
+        Codec::Formato => match formato_numero(texto) {
+            0 => Value::Null,
+            numero => json!(format!("futbol_{numero}")),
+        },
+        Codec::FechaHora => json!(fecha_canonica(texto)),
+        Codec::Tipos => json!(
+            decode_tipos(entero.unwrap_or(0))
+                .into_iter()
+                .filter_map(|t| texto_de(TIPOS_CANCHA, t.as_i64()))
+                .collect::<Vec<_>>()
+        ),
+        Codec::Superficies => json!(
+            decode_superficies(entero.unwrap_or(0))
+                .into_iter()
+                .filter_map(|s| texto_de(SUPERFICIES, s.as_i64()))
+                .collect::<Vec<_>>()
+        ),
+        Codec::Relacion(tabla, marcador) => {
+            let Some(id) = entero else {
+                return Ok(Value::Null);
+            };
+            let fila: Option<(Option<String>, String)> = conn
+                .query_row(
+                    &format!("SELECT uuid, nombre FROM {tabla} WHERE id = ?1"),
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            match fila {
+                Some((Some(uuid), nombre))
+                    if !uuid.is_empty() && Some(nombre.as_str()) != marcador =>
+                {
+                    json!(uuid)
+                }
+                _ => Value::Null,
+            }
+        }
+    })
+}
+
+/// Ajustes para comparar un valor local con uno parseado (regla de no degradar).
+fn normalizar(codec: Codec, local: SqlValue) -> SqlValue {
+    match (codec, local) {
+        (Codec::Tags, SqlValue::Text(t)) => SqlValue::Text(normalizar_tags(&t)),
+        (Codec::Real, SqlValue::Integer(n)) => SqlValue::Real(n as f64),
+        (_, otro) => otro,
+    }
+}
+
+/// Faltan claves obligatorias o tienen un tipo inválido (sección 2).
+fn valido(entidad: Entidad, payload: &Map<String, Value>) -> bool {
+    entidad
+        .obligatorias()
+        .iter()
+        .all(|clave| match (*clave, payload.get(*clave)) {
+            ("fecha_hora", Some(Value::String(texto))) => es_fecha_hora(texto),
+            ("nombre", Some(Value::String(_))) => true,
+            (_, Some(valor)) => valor.as_i64().is_some_and(|n| n >= 0),
+            (_, None) => false,
+        })
+}
+
+// ------------------------------------------------------------- Fila local
+
+/// Fila local con lo que hace falta para serializarla.
+#[derive(Debug, Clone, PartialEq)]
+struct FilaLocal {
+    id: i64,
+    actualizado_en: String,
+    sync_base: Option<String>,
+    sync_payload: Option<Value>,
+    /// Un valor por clave de [`Entidad::claves`].
+    valores: Vec<SqlValue>,
+}
+
+fn leer_fila(
     conn: &Connection,
-    despues_de: i64,
-) -> Result<Option<Pendiente>, DbError> {
+    entidad: Entidad,
+    uuid: &str,
+) -> Result<Option<FilaLocal>, DbError> {
+    let tabla = entidad.tabla();
+    let lista = entidad
+        .claves()
+        .iter()
+        .map(|(_, columna, _)| {
+            if *columna == FAVORITO {
+                "COALESCE((SELECT favorito FROM partido_meta m WHERE m.partido_id = partido.id), 0)"
+                    .to_string()
+            } else {
+                format!("\"{columna}\"")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let n = entidad.claves().len();
     Ok(conn
         .query_row(
-            "SELECT id, uuid, operacion, creado_en FROM sync_dirty
-              WHERE estado IN ('pendiente', 'error') AND id > ?1 ORDER BY id LIMIT 1",
-            [despues_de],
-            pendiente_de,
-        )
-        .optional()?)
-}
-
-/// Última operación de la cola para ese uuid, en cualquier estado (`sync_buscar_pendiente`).
-pub fn ultimo_pendiente(conn: &Connection, uuid: &str) -> Result<Option<Pendiente>, DbError> {
-    Ok(conn
-        .query_row(
-            "SELECT id, uuid, operacion, creado_en FROM sync_dirty
-              WHERE uuid = ?1 ORDER BY id DESC LIMIT 1",
+            &format!(
+                "SELECT id, actualizado_en, sync_base, sync_payload, {lista}
+                   FROM {tabla} WHERE uuid = ?1"
+            ),
             [uuid],
-            pendiente_de,
+            |row| {
+                let payload: Option<String> = row.get(3)?;
+                Ok(FilaLocal {
+                    id: row.get(0)?,
+                    actualizado_en: row.get(1)?,
+                    sync_base: row.get(2)?,
+                    sync_payload: payload.and_then(|p| serde_json::from_str(&p).ok()),
+                    valores: (4..4 + n)
+                        .map(|i| row.get::<_, SqlValue>(i))
+                        .collect::<rusqlite::Result<_>>()?,
+                })
+            },
         )
         .optional()?)
 }
 
-/// Quita de la cola todas las operaciones del uuid.
-pub fn marcar_hecho(conn: &Connection, uuid: &str) -> Result<(), DbError> {
-    conn.execute("DELETE FROM sync_dirty WHERE uuid = ?1", [uuid])?;
-    Ok(())
+/// Payload de la fila partiendo del preservado (regla 5).
+fn serializar(conn: &Connection, entidad: Entidad, fila: &FilaLocal) -> Result<Value, DbError> {
+    let preservado = fila.sync_payload.as_ref().and_then(Value::as_object);
+    let mut salida = preservado.cloned().unwrap_or_default();
+    for ((clave, _, codec), local) in entidad.claves().iter().zip(&fila.valores) {
+        let local = normalizar(*codec, local.clone());
+        if let Some(preservado) = preservado {
+            let anterior = preservado.get(*clave).unwrap_or(&Value::Null);
+            if desde_json(conn, *codec, anterior, false)? == local {
+                continue;
+            }
+        }
+        salida.insert((*clave).to_string(), a_json(conn, *codec, &local)?);
+    }
+    Ok(Value::Object(salida))
 }
 
-/// Marca con error las operaciones del uuid de la fila `id`.
-pub fn marcar_error(conn: &Connection, id: i64, error: &str) -> Result<(), DbError> {
+/// Cuerpo de un registro PB v2 (sin `owner`, que lo agrega quien sube).
+fn cuerpo(uuid: &str, deleted: bool, actualizado: &str, payload: Value) -> Value {
+    json!({
+        "uuid": uuid,
+        "deleted": deleted,
+        "updated_at_client": actualizado,
+        "schema_version": SCHEMA_VERSION,
+        "payload": payload,
+    })
+}
+
+// --------------------------------------------------------------------- Cola
+
+/// Cambio local pendiente de una fila.
+struct Pendiente {
+    /// Última entrada de la cola considerada.
+    hasta_id: i64,
+    /// Marca del último cambio (UTC ms Z).
+    marca: String,
+    /// `sync_base` de la lápida local, si la fila se borró.
+    sync_base: Option<String>,
+}
+
+fn pendiente(
+    conn: &Connection,
+    entidad: Entidad,
+    uuid: &str,
+) -> Result<Option<Pendiente>, DbError> {
+    let fila: (Option<i64>, Option<String>, Option<String>) = conn.query_row(
+        "SELECT MAX(id), MAX(creado_en),
+                (SELECT sync_base FROM sync_dirty
+                  WHERE entidad = ?1 AND uuid = ?2 AND operacion = 'eliminar'
+                  ORDER BY id DESC LIMIT 1)
+           FROM sync_dirty WHERE entidad = ?1 AND uuid = ?2",
+        params![entidad.tabla(), uuid],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    Ok(fila.0.map(|hasta_id| Pendiente {
+        hasta_id,
+        marca: fila.1.unwrap_or_default(),
+        sync_base: fila.2,
+    }))
+}
+
+/// Uuid con cambios pendientes de subir (o con error), en orden de llegada.
+pub fn pendientes(conn: &Connection, entidad: Entidad) -> Result<Vec<String>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT uuid FROM sync_dirty
+          WHERE entidad = ?1 AND estado IN ('pendiente', 'error')
+          GROUP BY uuid ORDER BY MIN(id)",
+    )?;
+    let uuids = stmt
+        .query_map([entidad.tabla()], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(uuids)
+}
+
+/// Quita de la cola las entradas del uuid hasta `hasta_id` (las posteriores son
+/// cambios hechos mientras se subía).
+pub fn marcar_hecho(
+    conn: &Connection,
+    entidad: Entidad,
+    uuid: &str,
+    hasta_id: i64,
+) -> Result<(), DbError> {
     conn.execute(
-        "UPDATE sync_dirty SET estado = 'error', ultimo_error = ?1
-          WHERE uuid = (SELECT uuid FROM sync_dirty WHERE id = ?2)",
-        params![error, id],
+        "DELETE FROM sync_dirty WHERE entidad = ?1 AND uuid = ?2 AND id <= ?3",
+        params![entidad.tabla(), uuid, hasta_id],
     )?;
     Ok(())
 }
 
-/// Marca en conflicto las operaciones del uuid.
-pub fn marcar_conflicto(conn: &Connection, uuid: &str) -> Result<(), DbError> {
+/// Marca con error las entradas del uuid.
+pub fn marcar_error(
+    conn: &Connection,
+    entidad: Entidad,
+    uuid: &str,
+    error: &str,
+) -> Result<(), DbError> {
     conn.execute(
-        "UPDATE sync_dirty SET estado = 'conflicto' WHERE uuid = ?1",
-        [uuid],
+        "UPDATE sync_dirty SET estado = 'error', ultimo_error = ?3
+          WHERE entidad = ?1 AND uuid = ?2 AND estado <> 'conflicto'",
+        params![entidad.tabla(), uuid, error],
     )?;
     Ok(())
 }
 
-/// Partidos distintos pendientes de subir.
+fn marcar_conflicto(conn: &Connection, entidad: Entidad, uuid: &str) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE sync_dirty SET estado = 'conflicto' WHERE entidad = ?1 AND uuid = ?2",
+        params![entidad.tabla(), uuid],
+    )?;
+    Ok(())
+}
+
+/// Filas distintas pendientes de subir.
 pub fn contar_pendientes(conn: &Connection) -> Result<i64, DbError> {
     Ok(conn.query_row(
-        "SELECT COUNT(DISTINCT uuid) FROM sync_dirty WHERE estado IN ('pendiente', 'error')",
+        "SELECT COUNT(*) FROM (SELECT DISTINCT entidad, uuid FROM sync_dirty
+                                WHERE estado IN ('pendiente', 'error'))",
         [],
         |row| row.get(0),
     )?)
@@ -186,14 +948,85 @@ pub fn contar_conflictos(conn: &Connection) -> Result<i64, DbError> {
     Ok(conn.query_row("SELECT COUNT(*) FROM sync_conflicto", [], |row| row.get(0))?)
 }
 
-/// Encola todos los partidos con uuid (`sync_queue_enqueue_all`).
-pub fn encolar_todos(conn: &Connection) -> Result<usize, DbError> {
-    Ok(conn.execute(
-        "INSERT INTO sync_dirty (partido_id, uuid, operacion, estado, creado_en)
-         SELECT id, uuid, 'upsert', 'pendiente', datetime('now','localtime')
-           FROM partido WHERE uuid IS NOT NULL AND TRIM(uuid) <> ''",
-        [],
-    )?)
+/// Lo que hay que subir de una fila con cambios.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subida {
+    /// Registro PB v2 sin `owner`.
+    pub cuerpo: Value,
+    /// Última versión acordada con el servidor.
+    pub sync_base: Option<String>,
+    /// Última entrada de la cola que cubre.
+    pub hasta_id: i64,
+    /// No hay nada que subir: el payload es el que ya tiene el servidor (o es
+    /// la fila "Sin X").
+    pub omitir: bool,
+}
+
+/// Registro a subir de una fila local o de su lápida local.
+pub fn subida(conn: &Connection, entidad: Entidad, uuid: &str) -> Result<Option<Subida>, DbError> {
+    let pendiente = pendiente(conn, entidad, uuid)?;
+    let hasta_id = pendiente.as_ref().map_or(0, |p| p.hasta_id);
+    match (leer_fila(conn, entidad, uuid)?, pendiente) {
+        (Some(fila), pendiente) => {
+            let payload = serializar(conn, entidad, &fila)?;
+            let actualizado = pendiente
+                .map(|p| p.marca)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| fila.actualizado_en.clone());
+            let es_marcador = entidad
+                .marcador()
+                .is_some_and(|nombre| payload.get("nombre") == Some(&json!(nombre)));
+            let sin_cambios =
+                fila.sync_base.is_some() && fila.sync_payload.as_ref() == Some(&payload);
+            Ok(Some(Subida {
+                cuerpo: cuerpo(uuid, false, &actualizado, payload),
+                sync_base: fila.sync_base,
+                hasta_id,
+                omitir: es_marcador || sin_cambios,
+            }))
+        }
+        (None, Some(pendiente)) => Ok(Some(Subida {
+            cuerpo: cuerpo(uuid, true, &pendiente.marca, json!({})),
+            sync_base: pendiente.sync_base,
+            hasta_id,
+            omitir: false,
+        })),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Registro PB v2 (sin `owner`) que este cliente subiría para el uuid.
+pub fn registro_local(
+    conn: &Connection,
+    entidad: Entidad,
+    uuid: &str,
+) -> Result<Option<Value>, DbError> {
+    Ok(subida(conn, entidad, uuid)?.map(|s| s.cuerpo))
+}
+
+/// El servidor ya tiene la versión `actualizado` con `payload`: pasa a ser la
+/// versión acordada y sale de la cola.
+pub fn confirmar_subida(
+    conn: &mut Connection,
+    entidad: Entidad,
+    uuid: &str,
+    actualizado: &str,
+    payload: &Value,
+    hasta_id: i64,
+) -> Result<(), DbError> {
+    let tx = conn.transaction()?;
+    modo_remoto(&tx, true)?;
+    tx.execute(
+        &format!(
+            "UPDATE {} SET sync_base = ?1, actualizado_en = ?1, sync_payload = ?2 WHERE uuid = ?3",
+            entidad.tabla()
+        ),
+        params![actualizado, payload.to_string(), uuid],
+    )?;
+    marcar_hecho(&tx, entidad, uuid, hasta_id)?;
+    modo_remoto(&tx, false)?;
+    tx.commit()?;
+    Ok(())
 }
 
 // --------------------------------------------------------------- Conflictos
@@ -203,36 +1036,46 @@ pub fn encolar_todos(conn: &Connection) -> Result<usize, DbError> {
 pub struct Conflicto {
     /// Id de la fila.
     pub id: i64,
-    /// Uuid del partido.
+    /// Entidad.
+    pub entidad: Entidad,
+    /// Uuid.
     pub uuid: String,
-    /// Payload local.
+    /// Registro local (como se subiría).
     pub local: Value,
     /// Registro remoto completo.
     pub remoto: Value,
 }
 
-/// Guarda (o reemplaza) el conflicto del uuid.
+/// Guarda (o reemplaza) el conflicto del uuid y deja su cola en conflicto.
 pub fn guardar_conflicto(
     conn: &Connection,
+    entidad: Entidad,
     uuid: &str,
     local: &Value,
     remoto: &Value,
 ) -> Result<(), DbError> {
     conn.execute(
-        "INSERT INTO sync_conflicto (uuid, local_json, remoto_json, descripcion, creado_en)
-         VALUES (?1, ?2, ?3, 'El partido cambió en otro dispositivo.', datetime('now','localtime'))
-         ON CONFLICT(uuid) DO UPDATE SET local_json = excluded.local_json,
-             remoto_json = excluded.remoto_json, creado_en = excluded.creado_en",
-        params![uuid, local.to_string(), remoto.to_string()],
+        "INSERT INTO sync_conflicto (entidad, uuid, local_json, remoto_json, descripcion, creado_en)
+         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now','localtime'))
+         ON CONFLICT(uuid) DO UPDATE SET entidad = excluded.entidad,
+             local_json = excluded.local_json, remoto_json = excluded.remoto_json,
+             descripcion = excluded.descripcion, creado_en = excluded.creado_en",
+        params![
+            entidad.tabla(),
+            uuid,
+            local.to_string(),
+            remoto.to_string(),
+            format!("{} cambió en otro dispositivo.", entidad.nombre())
+        ],
     )?;
-    Ok(())
+    marcar_conflicto(conn, entidad, uuid)
 }
 
 /// Primer conflicto pendiente.
 pub fn primer_conflicto(conn: &Connection) -> Result<Option<Conflicto>, DbError> {
     let fila = conn
         .query_row(
-            "SELECT id, uuid, COALESCE(local_json, '{}'), COALESCE(remoto_json, '{}')
+            "SELECT id, entidad, uuid, COALESCE(local_json, '{}'), COALESCE(remoto_json, '{}')
                FROM sync_conflicto ORDER BY id LIMIT 1",
             [],
             |row| {
@@ -241,917 +1084,367 @@ pub fn primer_conflicto(conn: &Connection) -> Result<Option<Conflicto>, DbError>
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
                 ))
             },
         )
         .optional()?;
-    Ok(fila.map(|(id, uuid, local, remoto)| Conflicto {
+    Ok(fila.map(|(id, entidad, uuid, local, remoto)| Conflicto {
         id,
+        entidad: Entidad::desde_tabla(&entidad).unwrap_or(Entidad::Partido),
         uuid,
         local: serde_json::from_str(&local).unwrap_or(Value::Null),
         remoto: serde_json::from_str(&remoto).unwrap_or(Value::Null),
     }))
 }
 
-/// Borra un conflicto ya resuelto.
-pub fn borrar_conflicto(conn: &Connection, id: i64) -> Result<(), DbError> {
-    conn.execute("DELETE FROM sync_conflicto WHERE id = ?1", [id])?;
-    Ok(())
-}
-
-// ------------------------------------------------------ Enumeraciones de C
-
-fn resultado_texto(codigo: i64) -> Option<&'static str> {
-    ["victoria", "empate", "derrota"]
-        .get(usize::try_from(codigo - 1).ok()?)
-        .copied()
-}
-
-const CLIMAS: [&str; 12] = [
-    "Despejado",
-    "Nublado",
-    "Lluvia",
-    "Ventoso",
-    "Mucho Calor",
-    "Mucho Frio",
-    "Frio",
-    "Calor",
-    "Llovizna leve",
-    "Lluvia Moderada",
-    "Lluvia fuerte",
-    "Cancha inundada",
-];
-
-fn clima_texto(codigo: i64) -> Option<&'static str> {
-    CLIMAS.get(usize::try_from(codigo - 1).ok()?).copied()
-}
-
-fn tipo_texto(codigo: i64) -> &'static str {
-    match codigo {
-        2 => "torneo",
-        3 => "entrenamiento",
-        _ => "amistoso",
-    }
-}
-
-fn tarjeta_texto(codigo: i64) -> &'static str {
-    match codigo {
-        2 => "amarilla",
-        3 => "roja",
-        _ => "ninguna",
-    }
-}
-
-fn estado_cancha_texto(codigo: i64) -> &'static str {
-    match codigo {
-        1 => "Excelente",
-        2 => "Buena",
-        3 => "Regular",
-        4 => "Mala",
-        5 => "Pesima",
-        _ => "No definido",
-    }
-}
-
-/// Código de una enumeración que llega como texto o como número. C solo
-/// aceptaba texto: un número (de la app móvil) quedaba en 0.
-pub(crate) fn codigo_enum(valor: &Value, desde_texto: fn(&str) -> i64) -> i64 {
-    valor
-        .as_i64()
-        .unwrap_or_else(|| valor.as_str().map_or(0, desde_texto))
-}
-
-pub(crate) fn resultado_codigo(texto: &str) -> i64 {
-    match texto.to_lowercase().as_str() {
-        "victoria" | "1" => 1,
-        "empate" | "2" => 2,
-        "derrota" | "3" => 3,
-        _ => 0,
-    }
-}
-
-/// Franja horaria de C: los textos de `dia_to_text` (1 Madrugada … 6 Noche),
-/// con o sin tildes, o el número. C los convertía mal al importar ("Dia"=1,
-/// "Tarde"=2, "Noche"=3).
-pub(crate) fn dia_codigo(texto: &str) -> i64 {
-    match texto.trim().to_lowercase().as_str() {
-        "madrugada" => 1,
-        "manana" | "mañana" => 2,
-        "mediodia" | "mediodía" => 3,
-        "tarde" => 4,
-        "atardecer" => 5,
-        "noche" => 6,
-        otro => otro
-            .parse()
-            .ok()
-            .filter(|n| (0..=6).contains(n))
-            .unwrap_or(0),
-    }
-}
-
-pub(crate) fn clima_codigo(texto: &str) -> i64 {
-    if let Some(posicion) = CLIMAS
-        .iter()
-        .position(|clima| clima.eq_ignore_ascii_case(texto))
-    {
-        return posicion as i64 + 1;
-    }
-    // Nombres usados por la app móvil.
-    for (parte, codigo) in [
-        ("Despejado", 1),
-        ("Soleado", 1),
-        ("Nublado", 2),
-        ("nubes", 2),
-        ("Llovizna", 9),
-        ("Lluvia", 3),
-        ("Tormenta", 11),
-        ("Nieve", 7),
-    ] {
-        if texto.contains(parte) {
-            return codigo;
-        }
-    }
-    0
-}
-
-fn tipo_codigo(texto: &str) -> i64 {
-    match texto.to_lowercase().as_str() {
-        "entrenamiento" | "3" => 3,
-        "torneo" | "oficial" | "temporada" | "2" => 2,
-        _ => 1,
-    }
-}
-
-fn tarjeta_codigo(texto: &str) -> i64 {
-    match texto.to_lowercase().as_str() {
-        "amarilla" | "2" => 2,
-        "roja" | "doble_amarilla" | "3" => 3,
-        _ => 1,
-    }
-}
-
-fn estado_cancha_codigo(texto: &str) -> i64 {
-    match texto.to_lowercase().as_str() {
-        "excelente" => 1,
-        "buena" => 2,
-        "regular" => 3,
-        "mala" => 4,
-        "pesima" | "pésima" => 5,
-        _ => 0,
-    }
-}
-
-/// 5/7/8/11 a partir de "F5", "Futbol 7", ... (`formato_numero`).
-fn formato_numero(texto: &str) -> i64 {
-    // "11" antes que "1": C probaba "5", "7", "8" y luego "11".
-    [("11", 11), ("5", 5), ("7", 7), ("8", 8)]
-        .into_iter()
-        .find(|(parte, _)| texto.contains(parte))
-        .map_or(0, |(_, numero)| numero)
-}
-
-// ------------------------------------------------------------- Partidos
-
-fn columnas(conn: &Connection, tabla: &str) -> Result<Vec<String>, DbError> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info(\"{tabla}\")"))?;
-    let nombres = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(nombres)
-}
-
-fn nombre_por_id(conn: &Connection, tabla: &str, id: i64) -> Result<String, DbError> {
-    Ok(conn
-        .query_row(
-            &format!("SELECT nombre FROM {tabla} WHERE id = ?1"),
-            [id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or_default())
-}
-
-/// Id por nombre (sin distinguir mayúsculas); si no existe se crea activa
-/// (`sync_id_por_nombre`). Sin nombre ni defecto devuelve 0.
-fn id_por_nombre(
-    conn: &Connection,
-    tabla: &str,
-    nombre: &str,
-    defecto: Option<&str>,
-) -> Result<i64, DbError> {
-    let usado = if nombre.is_empty() {
-        defecto.unwrap_or("")
-    } else {
-        nombre
-    };
-    if usado.is_empty() {
-        return Ok(0);
-    }
-    if let Some(id) = conn
-        .query_row(
-            &format!("SELECT id FROM {tabla} WHERE nombre = ?1 COLLATE NOCASE LIMIT 1"),
-            [usado],
-            |row| row.get(0),
-        )
-        .optional()?
-    {
-        return Ok(id);
-    }
-    conn.execute(
-        &format!("INSERT INTO {tabla} (nombre, activa) VALUES (?1, 1)"),
-        [usado],
-    )?;
-    Ok(conn.last_insert_rowid())
-}
-
-/// Payload local de un partido con los nombres de columna de MiFutbolC
-/// (`sync_payload_local`): enumeraciones como texto, fecha ISO, `precio` en
-/// pesos y los nombres de cancha, camiseta y botín.
-pub fn payload_partido(conn: &Connection, uuid: &str) -> Result<Option<Value>, DbError> {
-    let mut stmt = conn.prepare("SELECT * FROM partido WHERE uuid = ?1 LIMIT 1")?;
-    let nombres: Vec<String> = stmt.column_names().map(String::from).collect();
-    let fila = stmt
-        .query_row([uuid], |row| {
-            (0..nombres.len())
-                .map(|indice| row.get::<_, SqlValue>(indice))
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .optional()?;
-    let Some(fila) = fila else {
-        return Ok(None);
-    };
-    let mut payload = Map::new();
-    let (mut cancha, mut camiseta, mut botin) = (0, 0, 0);
-    let mut actualizado = String::new();
-    for (nombre, valor) in nombres.iter().zip(fila) {
-        let clave = nombre.clone();
-        match (nombre.as_str(), valor) {
-            ("cancha_id", SqlValue::Integer(id)) => cancha = id,
-            ("camiseta_id", SqlValue::Integer(id)) => camiseta = id,
-            ("botin_id", SqlValue::Integer(id)) => botin = id,
-            ("updated_at", SqlValue::Text(texto)) => actualizado = texto,
-            (
-                "id" | "cancha_id" | "camiseta_id" | "botin_id" | "created_at" | "updated_at"
-                | "uuid",
-                _,
-            )
-            | (_, SqlValue::Null | SqlValue::Blob(_)) => {}
-            ("resultado", SqlValue::Integer(codigo)) => {
-                if let Some(texto) = resultado_texto(codigo) {
-                    payload.insert(clave, json!(texto));
-                }
-            }
-            ("clima", SqlValue::Integer(codigo)) => {
-                if let Some(texto) = clima_texto(codigo) {
-                    payload.insert(clave, json!(texto));
-                }
-            }
-            ("tipo_partido", SqlValue::Integer(codigo)) => {
-                payload.insert(clave, json!(tipo_texto(codigo)));
-            }
-            ("tarjeta", SqlValue::Integer(codigo)) => {
-                payload.insert(clave, json!(tarjeta_texto(codigo)));
-            }
-            ("estado_cancha", SqlValue::Integer(codigo)) => {
-                payload.insert(clave, json!(estado_cancha_texto(codigo)));
-            }
-            ("formato_partido", SqlValue::Text(texto)) => {
-                payload.insert(clave, json!(formato_numero(&texto)));
-                payload.insert("formato_partido_texto".into(), json!(texto));
-            }
-            ("fecha_hora", SqlValue::Text(texto)) => {
-                payload.insert(clave, json!(a_iso(&texto)));
-            }
-            // C guarda el precio en pesos enteros.
-            ("precio_centavos", SqlValue::Integer(centavos)) => {
-                payload.insert("precio".into(), json!(centavos / 100));
-            }
-            // -1 es "sin marcador".
-            ("goles_equipo" | "goles_rival", SqlValue::Integer(valor)) if valor < 0 => {}
-            (_, SqlValue::Integer(valor)) => {
-                payload.insert(clave, json!(valor));
-            }
-            (_, SqlValue::Real(valor)) => {
-                payload.insert(clave, json!(valor));
-            }
-            (_, SqlValue::Text(texto)) => {
-                payload.insert(clave, json!(texto));
-            }
-        }
-    }
-    payload.insert("uuid".into(), json!(uuid));
-    payload.insert(
-        "cancha_nombre".into(),
-        json!(nombre_por_id(conn, "cancha", cancha)?),
-    );
-    payload.insert(
-        "camiseta_nombre".into(),
-        json!(nombre_por_id(conn, "camiseta", camiseta)?),
-    );
-    payload.insert(
-        "botin_nombre".into(),
-        json!(nombre_por_id(conn, "botin", botin)?),
-    );
-    let actualizado = if actualizado.is_empty() {
-        payload
-            .get("fecha_hora")
-            .and_then(Value::as_str)
-            .unwrap_or("1970-01-01T00:00:00")
-            .to_string()
-    } else {
-        a_iso(&actualizado)
-    };
-    payload.insert("actualizado_en".into(), json!(actualizado));
-    Ok(Some(Value::Object(payload)))
-}
-
-fn texto<'a>(valor: &'a Value, clave: &str) -> &'a str {
-    valor.get(clave).and_then(Value::as_str).unwrap_or("")
-}
-
-/// Valor SQL de un valor JSON; los arreglos se unen con comas (tags).
-fn json_a_sql(valor: &Value) -> SqlValue {
-    match valor {
-        Value::Null => SqlValue::Null,
-        Value::Bool(b) => SqlValue::Integer(i64::from(*b)),
-        Value::Number(n) => n.as_i64().map_or_else(
-            || SqlValue::Real(n.as_f64().unwrap_or(0.0)),
-            SqlValue::Integer,
-        ),
-        Value::String(s) => SqlValue::Text(s.clone()),
-        Value::Array(items) => SqlValue::Text(
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(","),
-        ),
-        Value::Object(_) => SqlValue::Text(valor.to_string()),
-    }
-}
-
-/// "AAAA-MM-DDTHH:MM" → "AAAA-MM-DD HH:MM:SS" (formato de la tabla).
-fn fecha_local(texto: &str) -> String {
-    let mut fecha = texto.replacen('T', " ", 1);
-    if fecha.len() == 16 {
-        fecha.push_str(":00");
-    }
-    fecha
-}
-
-/// Aplica un registro remoto de `partidos_sync` (`sync_aplicar_remoto`). Sin
-/// `forzar`, descarta el remoto si la copia local no es más vieja. Devuelve si
-/// cambió algo.
-pub fn aplicar_partido(
-    conn: &mut Connection,
-    registro: &Value,
-    forzar: bool,
-) -> Result<bool, DbError> {
-    let uuid = texto(registro, "uuid");
-    if uuid.is_empty() {
-        return Ok(false);
-    }
-    if registro.get("deleted") == Some(&Value::Bool(true)) {
-        return eliminar_partido(conn, uuid);
-    }
-    let mapa = match registro.get("payload") {
-        Some(Value::Object(payload)) => payload.clone(),
-        _ => {
-            let mut minimo = Map::new();
-            minimo.insert("fecha_hora".into(), json!(texto(registro, "fecha")));
-            minimo.insert(
-                "goles".into(),
-                json!(registro["goles"].as_i64().unwrap_or(0)),
-            );
-            minimo.insert(
-                "asistencias".into(),
-                json!(registro["asistencias"].as_i64().unwrap_or(0)),
-            );
-            minimo
-        }
-    };
-    let payload = Value::Object(mapa);
-    let remoto_actualizado = texto(registro, "updated_at_client");
+/// "Gana lo local": la versión remota pasa a ser la base (marca y payload) y
+/// el cambio local queda pendiente con marca de ahora, así la próxima subida
+/// pisa al servidor.
+pub fn resolver_con_local(conn: &mut Connection, conflicto: &Conflicto) -> Result<(), DbError> {
+    let remoto = conflicto.remoto["updated_at_client"].as_str().unwrap_or("");
+    let payload = conflicto
+        .remoto
+        .get("payload")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let tabla = conflicto.entidad.tabla();
     let tx = conn.transaction()?;
-    let local: Option<(i64, String)> = tx
-        .query_row(
-            "SELECT id, updated_at FROM partido WHERE uuid = ?1 LIMIT 1",
-            [uuid],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if let Some((_, local_actualizado)) = &local
-        && !forzar
-        && !local_actualizado.is_empty()
-        && !remoto_actualizado.is_empty()
-        && comparar_fechas(remoto_actualizado, local_actualizado) != Ordering::Greater
-    {
-        return Ok(false);
-    }
-    let mut fecha = texto(&payload, "fecha_hora").to_string();
-    if fecha.is_empty() {
-        fecha = texto(registro, "fecha").to_string();
-    }
-    if fecha.is_empty() {
-        return Ok(false);
-    }
-    let fecha = fecha_local(&fecha);
-    tx.execute("UPDATE undo_control SET suspendido = 1 WHERE id = 1", [])?;
-
-    let tabla = columnas(&tx, "partido")?;
-    let mut nombres: Vec<String> = Vec::new();
-    let mut valores: Vec<SqlValue> = Vec::new();
-    for (clave, valor) in payload.as_object().into_iter().flatten() {
-        if valor.is_null() {
-            // Las columnas de texto son NOT NULL: un nulo remoto no pisa lo local.
-            continue;
-        }
-        let (columna, sql) = match clave.as_str() {
-            "id"
-            | "cancha_id"
-            | "camiseta_id"
-            | "botin_id"
-            | "equipo_id"
-            | "cancha_nombre"
-            | "camiseta_nombre"
-            | "botin_nombre"
-            | "formato_partido_texto"
-            | "actualizado_en"
-            | "fecha_hora"
-            | "uuid"
-            | "mes_anio"
-            | "created_at"
-            | "updated_at"
-            | "precio_centavos" => continue,
-            "precio" => (
-                "precio_centavos",
-                SqlValue::Integer(valor.as_f64().unwrap_or(0.0).round() as i64 * 100),
-            ),
-            "resultado" => (
-                "resultado",
-                SqlValue::Integer(codigo_enum(valor, resultado_codigo)),
-            ),
-            "clima" => ("clima", SqlValue::Integer(codigo_enum(valor, clima_codigo))),
-            "tipo_partido" => (
-                "tipo_partido",
-                SqlValue::Integer(codigo_enum(valor, tipo_codigo)),
-            ),
-            "tarjeta" => (
-                "tarjeta",
-                SqlValue::Integer(codigo_enum(valor, tarjeta_codigo)),
-            ),
-            "estado_cancha" => (
-                "estado_cancha",
-                SqlValue::Integer(codigo_enum(valor, estado_cancha_codigo)),
-            ),
-            "formato_partido" => {
-                let numero = valor
-                    .as_i64()
-                    .unwrap_or_else(|| valor.as_str().map_or(0, formato_numero));
-                let texto_remoto = payload
-                    .get("formato_partido_texto")
-                    .and_then(Value::as_str)
-                    .or_else(|| valor.as_str())
-                    .unwrap_or("");
-                let formato = if numero > 0 {
-                    format!("F{numero}")
-                } else {
-                    texto_remoto.to_string()
-                };
-                ("formato_partido", SqlValue::Text(formato))
-            }
-            otra => (otra, json_a_sql(valor)),
-        };
-        if tabla.iter().any(|nombre| nombre == columna) {
-            nombres.push(columna.to_string());
-            valores.push(sql);
-        }
-    }
-    let cancha_id = id_por_nombre(
-        &tx,
-        "cancha",
-        texto(&payload, "cancha_nombre"),
-        Some("Sin cancha"),
-    )?;
-    let camiseta_id = id_por_nombre(
-        &tx,
-        "camiseta",
-        texto(&payload, "camiseta_nombre"),
-        Some("Sin camiseta"),
-    )?;
-    let botin_id = id_por_nombre(&tx, "botin", texto(&payload, "botin_nombre"), None)?;
-    let mes_anio = fecha.get(..7).unwrap_or("").to_string();
-    for (columna, valor) in [
-        ("fecha_hora", SqlValue::Text(fecha)),
-        ("mes_anio", SqlValue::Text(mes_anio)),
-        ("uuid", SqlValue::Text(uuid.to_string())),
-        ("cancha_id", SqlValue::Integer(cancha_id)),
-        ("camiseta_id", SqlValue::Integer(camiseta_id)),
-    ] {
-        nombres.push(columna.into());
-        valores.push(valor);
-    }
-    if botin_id > 0 {
-        nombres.push("botin_id".into());
-        valores.push(SqlValue::Integer(botin_id));
-    }
-    if !remoto_actualizado.is_empty() {
-        nombres.push("updated_at".into());
-        valores.push(SqlValue::Text(remoto_actualizado.replacen('T', " ", 1)));
-    }
-    let sql = if let Some((id, _)) = local {
-        valores.push(SqlValue::Integer(id));
-        format!(
-            "UPDATE partido SET {} WHERE id = ?",
-            nombres
-                .iter()
-                .map(|nombre| format!("\"{nombre}\" = ?"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    } else {
-        format!(
-            "INSERT INTO partido ({}) VALUES ({})",
-            nombres
-                .iter()
-                .map(|nombre| format!("\"{nombre}\""))
-                .collect::<Vec<_>>()
-                .join(", "),
-            vec!["?"; nombres.len()].join(", ")
-        )
-    };
-    tx.execute(&sql, params_from_iter(valores))?;
-    // El cambio vino del servidor: no se reenvía.
-    marcar_hecho(&tx, uuid)?;
-    tx.execute("UPDATE undo_control SET suspendido = 0 WHERE id = 1", [])?;
-    tx.commit()?;
-    Ok(true)
-}
-
-/// Borra el partido local con ese uuid (borrado remoto). Devuelve si había alguno.
-pub fn eliminar_partido(conn: &mut Connection, uuid: &str) -> Result<bool, DbError> {
-    let tx = conn.transaction()?;
-    tx.execute("UPDATE undo_control SET suspendido = 1 WHERE id = 1", [])?;
-    let ids = {
-        let mut stmt = tx.prepare("SELECT id FROM partido WHERE uuid = ?1")?;
-        stmt.query_map([uuid], |row| row.get::<_, i64>(0))?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    for id in &ids {
-        partido_repo::borrar_con_dependencias(&tx, *id)?;
-    }
-    marcar_hecho(&tx, uuid)?;
-    tx.execute("UPDATE undo_control SET suspendido = 0 WHERE id = 1", [])?;
-    tx.commit()?;
-    Ok(!ids.is_empty())
-}
-
-/// "Conservar local": la copia local pasa a ser la más nueva y el trigger la
-/// vuelve a encolar.
-pub fn tocar_partido(conn: &mut Connection, uuid: &str) -> Result<(), DbError> {
-    let tx = conn.transaction()?;
-    tx.execute("UPDATE undo_control SET suspendido = 1 WHERE id = 1", [])?;
+    modo_remoto(&tx, true)?;
     tx.execute(
-        "UPDATE partido SET updated_at = datetime('now','localtime') WHERE uuid = ?1",
-        [uuid],
+        &format!("UPDATE {tabla} SET sync_base = ?1, sync_payload = ?2 WHERE uuid = ?3"),
+        params![remoto, payload.to_string(), conflicto.uuid],
     )?;
-    tx.execute("UPDATE undo_control SET suspendido = 0 WHERE id = 1", [])?;
+    tx.execute(
+        "UPDATE sync_dirty SET estado = 'pendiente', ultimo_error = NULL, sync_base = ?3,
+                creado_en = ?4
+          WHERE entidad = ?1 AND uuid = ?2",
+        params![tabla, conflicto.uuid, remoto, ahora_utc()],
+    )?;
+    tx.execute("DELETE FROM sync_conflicto WHERE id = ?1", [conflicto.id])?;
+    modo_remoto(&tx, false)?;
     tx.commit()?;
     Ok(())
 }
 
-// ------------------------------------------------------- Camisetas y botines
-
-/// Entidad sincronizada aparte de los partidos.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Entidad {
-    /// `camisetas_sync`.
-    Camiseta,
-    /// `botines_sync`.
-    Botin,
+/// "Gana lo remoto": se aplica el registro del servidor y se descarta el
+/// cambio local.
+pub fn resolver_con_remoto(conn: &mut Connection, conflicto: &Conflicto) -> Result<(), DbError> {
+    let tx = conn.transaction()?;
+    modo_remoto(&tx, true)?;
+    tx.execute(
+        "DELETE FROM sync_dirty WHERE entidad = ?1 AND uuid = ?2",
+        params![conflicto.entidad.tabla(), conflicto.uuid],
+    )?;
+    aplicar_remoto(&tx, conflicto.entidad, &conflicto.remoto, true)?;
+    tx.execute("DELETE FROM sync_conflicto WHERE id = ?1", [conflicto.id])?;
+    modo_remoto(&tx, false)?;
+    tx.commit()?;
+    Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum Tipo {
-    Texto,
-    Entero,
-    Bool,
-}
+// ---------------------------------------------------------- Bajada (pull)
 
-const CAMPOS_CAMISETA: &[(&str, Tipo, i64)] = &[
-    ("color_principal", Tipo::Texto, 0),
-    ("color_secundario", Tipo::Texto, 0),
-    ("marca", Tipo::Texto, 0),
-    ("modelo", Tipo::Texto, 0),
-    ("temporada", Tipo::Texto, 0),
-    ("estado_fisico", Tipo::Texto, 0),
-    ("fecha_compra", Tipo::Texto, 0),
-    ("costo_centavos", Tipo::Entero, 0),
-    ("observaciones", Tipo::Texto, 0),
-    ("proveedor", Tipo::Texto, 0),
-    ("fue_regalo", Tipo::Bool, 0),
-    ("regalo_de", Tipo::Texto, 0),
-    ("activa", Tipo::Bool, 1),
-];
-
-const CAMPOS_BOTIN: &[(&str, Tipo, i64)] = &[
-    ("marca", Tipo::Texto, 0),
-    ("modelo", Tipo::Texto, 0),
-    ("talla", Tipo::Texto, 0),
-    ("superficie", Tipo::Texto, 0),
-    ("estado_fisico", Tipo::Texto, 0),
-    ("fecha_compra", Tipo::Texto, 0),
-    ("costo_centavos", Tipo::Entero, 0),
-    ("activa", Tipo::Bool, 1),
-];
-
-/// `updated_at` local como marca UTC ISO (formato de `sync_entidades.c`).
-const ACTUALIZADO_UTC: &str =
-    "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', NULLIF(updated_at, ''), 'utc'), '')";
-
-impl Entidad {
-    /// Tabla local.
-    #[must_use]
-    pub const fn tabla(self) -> &'static str {
-        match self {
-            Self::Camiseta => "camiseta",
-            Self::Botin => "botin",
-        }
-    }
-
-    /// Colección de PocketBase.
-    #[must_use]
-    pub const fn coleccion(self) -> &'static str {
-        match self {
-            Self::Camiseta => "camisetas_sync",
-            Self::Botin => "botines_sync",
-        }
-    }
-
-    /// Entidad de una lápida.
-    #[must_use]
-    pub fn desde_tabla(tabla: &str) -> Option<Self> {
-        match tabla {
-            "camiseta" => Some(Self::Camiseta),
-            "botin" => Some(Self::Botin),
-            _ => None,
-        }
-    }
-
-    const fn campos(self) -> &'static [(&'static str, Tipo, i64)] {
-        match self {
-            Self::Camiseta => CAMPOS_CAMISETA,
-            Self::Botin => CAMPOS_BOTIN,
-        }
-    }
-}
-
-/// Fila local lista para subir.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FilaEntidad {
-    /// Uuid.
-    pub uuid: String,
-    /// Nombre.
-    pub nombre: String,
-    /// Payload con las columnas de C.
-    pub payload: Value,
-    /// Última modificación (UTC ISO).
-    pub actualizado: String,
-}
-
-/// Filas con uuid de la entidad.
-pub fn filas_entidad(conn: &Connection, entidad: Entidad) -> Result<Vec<FilaEntidad>, DbError> {
-    let campos = entidad.campos();
-    let lista = campos
-        .iter()
-        .map(|(nombre, _, _)| *nombre)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "SELECT uuid, nombre, {lista}, {ACTUALIZADO_UTC} FROM {}
-          WHERE uuid IS NOT NULL AND TRIM(uuid) <> '' ORDER BY id",
-        entidad.tabla()
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let filas = stmt
-        .query_map([], |row| {
-            let nombre: String = row.get(1)?;
-            let mut payload = Map::new();
-            payload.insert("nombre".into(), json!(nombre));
-            for (indice, (campo, tipo, _)) in campos.iter().enumerate() {
-                let valor = match tipo {
-                    Tipo::Texto => json!(row.get::<_, String>(indice + 2)?),
-                    Tipo::Entero => json!(row.get::<_, i64>(indice + 2)?),
-                    Tipo::Bool => json!(row.get::<_, i64>(indice + 2)? != 0),
-                };
-                payload.insert((*campo).into(), valor);
-            }
-            Ok(FilaEntidad {
-                uuid: row.get(0)?,
-                nombre,
-                payload: Value::Object(payload),
-                actualizado: row.get(campos.len() + 2)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(filas)
-}
-
-fn actualizado_local(
-    conn: &Connection,
-    entidad: Entidad,
-    uuid: &str,
-) -> Result<Option<String>, DbError> {
-    Ok(conn
-        .query_row(
-            &format!(
-                "SELECT {ACTUALIZADO_UTC} FROM {} WHERE uuid = ?1",
-                entidad.tabla()
-            ),
-            [uuid],
-            |row| row.get(0),
-        )
-        .optional()?)
-}
-
-/// Qué hizo la descarga de un registro.
+/// Qué pasó con un registro remoto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Descarga {
     /// Insertado o actualizado.
     Importado,
     /// Borrado (o desactivado si lo usa algún partido).
     Eliminado,
-    /// Sin cambios: la copia local es igual o más nueva.
+    /// Sin cambios: eco, más viejo que lo local o lápida de algo que no existe.
     Omitido,
+    /// Cambió en los dos lados: queda para el usuario.
+    Conflicto,
+    /// Inválido o con error al aplicarlo: se registra en el log y se saltea.
+    Rechazado,
 }
 
-/// Aplica un registro de `camisetas_sync`/`botines_sync` (`procesar_item_descarga`).
-/// Gana la marca más nueva; sin uuid local se adopta la fila con el mismo nombre.
-pub fn aplicar_entidad(
+/// Aplica una página de registros remotos en una transacción, sin encolar
+/// nada, y guarda el cursor (`updated`, `id` del último) en la misma
+/// transacción (regla 6).
+pub fn aplicar_pagina(
     conn: &mut Connection,
     entidad: Entidad,
-    item: &Value,
-) -> Result<Descarga, DbError> {
-    let uuid = texto(item, "uuid");
-    if uuid.is_empty() {
-        return Ok(Descarga::Omitido);
+    items: &[Value],
+) -> Result<Vec<Descarga>, DbError> {
+    let mut tx = conn.transaction()?;
+    modo_remoto(&tx, true)?;
+    let mut resultados = Vec::with_capacity(items.len());
+    for item in items {
+        let punto = tx.savepoint()?;
+        match aplicar_remoto(&punto, entidad, item, false) {
+            Ok(descarga) => {
+                punto.commit()?;
+                resultados.push(descarga);
+            }
+            Err(error) => {
+                drop(punto);
+                crate::util::logging::error(&format!(
+                    "sync: {} {} no se aplicó: {error}",
+                    entidad.coleccion(),
+                    item["uuid"]
+                ));
+                resultados.push(Descarga::Rechazado);
+            }
+        }
     }
-    let actualizado = match texto(item, "updated_at_client") {
-        "" => jiff::Timestamp::now()
-            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .to_string(),
-        marca => marca.to_string(),
-    };
-    let tabla = entidad.tabla();
-    let tx = conn.transaction()?;
-    tx.execute("UPDATE undo_control SET suspendido = 1 WHERE id = 1", [])?;
-    let local = actualizado_local(&tx, entidad, uuid)?;
-    let mas_nuevo_local =
-        |local: &str, orden: Ordering| comparar_fechas(local, &actualizado) >= orden;
-
-    let resultado = if item.get("deleted") == Some(&Value::Bool(true)) {
-        if local
-            .as_deref()
-            .is_some_and(|l| mas_nuevo_local(l, Ordering::Greater))
-        {
-            Descarga::Omitido
-        } else {
-            let borrado = match tx.execute(&format!("DELETE FROM {tabla} WHERE uuid = ?1"), [uuid])
-            {
-                Ok(filas) => filas,
-                // Una camiseta usada por partidos no se borra (FK RESTRICT): se desactiva.
-                Err(error) => {
-                    let error = DbError::from(error);
-                    if !error.is_foreign_key() {
-                        return Err(error);
-                    }
-                    tx.execute(
-                        &format!("UPDATE {tabla} SET activa = 0 WHERE uuid = ?1"),
-                        [uuid],
-                    )?
-                }
-            };
-            tx.execute(
-                "DELETE FROM sync_tombstones WHERE entidad = ?1 AND uuid = ?2",
-                params![tabla, uuid],
-            )?;
-            if borrado > 0 {
-                Descarga::Eliminado
-            } else {
-                Descarga::Omitido
-            }
-        }
-    } else if local
-        .as_deref()
-        .is_some_and(|l| mas_nuevo_local(l, Ordering::Equal))
+    if let Some(ultimo) = items.last()
+        && let (Some(updated), Some(id)) = (ultimo["updated"].as_str(), ultimo["id"].as_str())
     {
-        Descarga::Omitido
-    } else {
-        let payload = item.get("payload").cloned().unwrap_or_else(|| json!({}));
-        let nombre = match texto(&payload, "nombre") {
-            "" => texto(item, "nombre").to_string(),
-            nombre => nombre.to_string(),
-        };
-        let mut existe = local.is_some();
-        let mut omitir = false;
-        if !existe
-            && let Some((id, local_actualizado)) = tx
-                .query_row(
-                    &format!(
-                        "SELECT id, {ACTUALIZADO_UTC} FROM {tabla}
-                          WHERE nombre = ?1 COLLATE NOCASE LIMIT 1"
-                    ),
-                    [&nombre],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-                )
-                .optional()?
-        {
-            tx.execute(
-                &format!("UPDATE {tabla} SET uuid = ?1 WHERE id = ?2"),
-                params![uuid, id],
-            )?;
-            existe = true;
-            omitir = mas_nuevo_local(&local_actualizado, Ordering::Greater);
-        }
-        if omitir {
-            Descarga::Omitido
-        } else {
-            let campos = entidad.campos();
-            let mut valores: Vec<SqlValue> = vec![SqlValue::Text(nombre)];
-            for (campo, tipo, defecto) in campos {
-                let valor = payload.get(*campo).unwrap_or(&Value::Null);
-                valores.push(match tipo {
-                    Tipo::Texto => SqlValue::Text(valor.as_str().unwrap_or("").to_string()),
-                    Tipo::Entero | Tipo::Bool => SqlValue::Integer(
-                        valor
-                            .as_i64()
-                            .or_else(|| valor.as_bool().map(i64::from))
-                            .unwrap_or(*defecto),
-                    ),
-                });
-            }
-            valores.push(SqlValue::Text(actualizado.clone()));
-            valores.push(SqlValue::Text(uuid.to_string()));
-            let lista: Vec<&str> = campos.iter().map(|(campo, _, _)| *campo).collect();
-            let marca_local = "COALESCE(strftime('%Y-%m-%d %H:%M:%f', ?, 'localtime'), datetime('now','localtime'))";
-            let sql = if existe {
-                format!(
-                    "UPDATE {tabla} SET nombre = ?, {}, updated_at = {marca_local} WHERE uuid = ?",
-                    lista
-                        .iter()
-                        .map(|campo| format!("{campo} = ?"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            } else {
-                format!(
-                    "INSERT INTO {tabla} (nombre, {}, updated_at, uuid) VALUES (?, {}, {marca_local}, ?)",
-                    lista.join(", "),
-                    vec!["?"; lista.len()].join(", ")
-                )
-            };
-            tx.execute(&sql, params_from_iter(valores))?;
-            Descarga::Importado
-        }
-    };
-    tx.execute("UPDATE undo_control SET suspendido = 0 WHERE id = 1", [])?;
+        guardar_cursor(&tx, entidad, updated, id)?;
+    }
+    modo_remoto(&tx, false)?;
     tx.commit()?;
-    Ok(resultado)
+    Ok(resultados)
 }
 
-/// Lápida de una camiseta o botín borrado localmente.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lapida {
-    /// Id de la fila.
-    pub id: i64,
-    /// `camiseta` o `botin`.
-    pub entidad: String,
-    /// Uuid borrado.
-    pub uuid: String,
-    /// Cuándo se borró (UTC ISO).
-    pub creado_en: String,
+/// Algoritmo `aplicar_remoto` de la sección 5. Con `forzar` (resolver un
+/// conflicto a favor del servidor) no mira la cola ni las marcas.
+fn aplicar_remoto(
+    conn: &Connection,
+    entidad: Entidad,
+    registro: &Value,
+    forzar: bool,
+) -> Result<Descarga, DbError> {
+    let uuid = registro["uuid"].as_str().unwrap_or("");
+    let remoto = registro["updated_at_client"].as_str().unwrap_or("");
+    let borrado = registro["deleted"].as_bool() == Some(true);
+    let vacio = Map::new();
+    let payload = registro["payload"].as_object().unwrap_or(&vacio);
+    if uuid.is_empty() || remoto.is_empty() || (!borrado && !valido(entidad, payload)) {
+        crate::util::logging::error(&format!(
+            "sync: registro inválido en {}: {registro}",
+            entidad.coleccion()
+        ));
+        return Ok(Descarga::Rechazado);
+    }
+    let tabla = entidad.tabla();
+    let local: Option<(i64, String, Option<String>)> = conn
+        .query_row(
+            &format!("SELECT id, actualizado_en, sync_base FROM {tabla} WHERE uuid = ?1"),
+            [uuid],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if !forzar && let Some(pendiente) = pendiente(conn, entidad, uuid)? {
+        let base = match &local {
+            Some((_, _, base)) => base.clone(),
+            None => pendiente.sync_base,
+        };
+        if base.as_deref() == Some(remoto) {
+            // El servidor no cambió desde la última versión acordada.
+            return Ok(Descarga::Omitido);
+        }
+        let local_json =
+            registro_local(conn, entidad, uuid)?.unwrap_or_else(|| json!({"uuid": uuid}));
+        guardar_conflicto(conn, entidad, uuid, &local_json, registro)?;
+        return Ok(Descarga::Conflicto);
+    }
+    let Some((id, actualizado, _)) = local else {
+        if borrado {
+            return Ok(Descarga::Omitido);
+        }
+        let id = escribir(conn, entidad, None, uuid, remoto, payload)?;
+        resolver_relaciones(conn, entidad, uuid, id)?;
+        return Ok(Descarga::Importado);
+    };
+    if forzar || remoto > actualizado.as_str() {
+        if borrado {
+            borrar_o_desactivar(conn, entidad, id, remoto)?;
+            return Ok(Descarga::Eliminado);
+        }
+        escribir(conn, entidad, Some(id), uuid, remoto, payload)?;
+        return Ok(Descarga::Importado);
+    }
+    if remoto == actualizado {
+        // Eco de lo que subió este cliente.
+        conn.execute(
+            &format!("UPDATE {tabla} SET sync_base = ?1 WHERE id = ?2"),
+            params![remoto, id],
+        )?;
+    }
+    Ok(Descarga::Omitido)
 }
 
-/// Lápidas pendientes de enviar.
-pub fn lapidas(conn: &Connection) -> Result<Vec<Lapida>, DbError> {
-    let mut stmt =
-        conn.prepare("SELECT id, entidad, uuid, creado_en FROM sync_tombstones ORDER BY id")?;
-    let filas = stmt
-        .query_map([], |row| {
-            Ok(Lapida {
-                id: row.get(0)?,
-                entidad: row.get(1)?,
-                uuid: row.get(2)?,
-                creado_en: row.get(3)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(filas)
+/// Inserta (`id = None`) o actualiza la fila con el payload remoto; devuelve el id.
+fn escribir(
+    conn: &Connection,
+    entidad: Entidad,
+    id: Option<i64>,
+    uuid: &str,
+    remoto: &str,
+    payload: &Map<String, Value>,
+) -> Result<i64, DbError> {
+    let tabla = entidad.tabla();
+    let mut columnas: Vec<&str> = Vec::new();
+    let mut valores: Vec<SqlValue> = Vec::new();
+    let mut favorito = SqlValue::Integer(0);
+    for (clave, columna, codec) in entidad.claves() {
+        let valor = desde_json(
+            conn,
+            *codec,
+            payload.get(*clave).unwrap_or(&Value::Null),
+            true,
+        )?;
+        if *columna == FAVORITO {
+            favorito = valor;
+        } else {
+            columnas.push(*columna);
+            valores.push(valor);
+        }
+    }
+    let valor_de = |columna: &str| -> SqlValue {
+        columnas
+            .iter()
+            .position(|c| *c == columna)
+            .map_or(SqlValue::Null, |i| valores[i].clone())
+    };
+    let tags = match valor_de("tags") {
+        SqlValue::Text(t) => t,
+        _ => String::new(),
+    };
+    let codigo = |columna: &str| match valor_de(columna) {
+        SqlValue::Integer(n) => n,
+        _ => 0,
+    };
+    let (tipos, superficies) = (codigo("tipo_cancha_codigo"), codigo("superficie_codigo"));
+    if entidad == Entidad::Partido {
+        let mes = match valor_de("fecha_hora") {
+            SqlValue::Text(fecha) => fecha.get(..7).unwrap_or("").to_string(),
+            _ => String::new(),
+        };
+        columnas.push("mes_anio");
+        valores.push(SqlValue::Text(mes));
+    }
+    columnas.extend(["uuid", "sync_base", "sync_payload", "actualizado_en"]);
+    valores.extend([
+        SqlValue::Text(uuid.to_string()),
+        SqlValue::Text(remoto.to_string()),
+        SqlValue::Text(Value::Object(payload.clone()).to_string()),
+        SqlValue::Text(remoto.to_string()),
+    ]);
+    let id = if let Some(id) = id {
+        valores.push(SqlValue::Integer(id));
+        conn.execute(
+            &format!(
+                "UPDATE {tabla} SET {} WHERE id = ?",
+                columnas
+                    .iter()
+                    .map(|c| format!("\"{c}\" = ?"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            params_from_iter(valores),
+        )?;
+        id
+    } else {
+        conn.execute(
+            &format!(
+                "INSERT INTO {tabla} ({}) VALUES ({})",
+                columnas
+                    .iter()
+                    .map(|c| format!("\"{c}\""))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                vec!["?"; columnas.len()].join(", ")
+            ),
+            params_from_iter(valores),
+        )?;
+        conn.last_insert_rowid()
+    };
+    match entidad {
+        Entidad::Partido => {
+            conn.execute("DELETE FROM partido_tag WHERE partido_id = ?1", [id])?;
+            for tag in tags.split(',').filter(|t| !t.is_empty()) {
+                conn.execute(
+                    "INSERT OR IGNORE INTO partido_tag (partido_id, tag) VALUES (?1, ?2)",
+                    params![id, tag],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO partido_meta (partido_id, favorito) VALUES (?1, ?2)
+                 ON CONFLICT(partido_id) DO UPDATE SET favorito = excluded.favorito",
+                params![id, favorito],
+            )?;
+        }
+        Entidad::Cancha => {
+            conn.execute("DELETE FROM cancha_tipo WHERE cancha_id = ?1", [id])?;
+            conn.execute("DELETE FROM cancha_superficie WHERE cancha_id = ?1", [id])?;
+            for tipo in decode_tipos(tipos) {
+                conn.execute(
+                    "INSERT OR IGNORE INTO cancha_tipo (cancha_id, tipo_codigo) VALUES (?1, ?2)",
+                    params![id, tipo.as_i64()],
+                )?;
+            }
+            for superficie in decode_superficies(superficies)
+                .into_iter()
+                .filter(|s| s.as_i64() > 0)
+            {
+                conn.execute(
+                    "INSERT OR IGNORE INTO cancha_superficie (cancha_id, superficie_codigo) VALUES (?1, ?2)",
+                    params![id, superficie.as_i64()],
+                )?;
+            }
+        }
+        Entidad::Camiseta | Entidad::Botin => {}
+    }
+    Ok(id)
 }
 
-/// Borra una lápida ya enviada.
-pub fn borrar_lapida(conn: &Connection, id: i64) -> Result<(), DbError> {
-    conn.execute("DELETE FROM sync_tombstones WHERE id = ?1", [id])?;
+/// Llegó una entidad nueva: los partidos que la pedían por uuid y quedaron con
+/// la relación pendiente ("Sin X" o `NULL`) la toman ahora (regla 10).
+fn resolver_relaciones(
+    conn: &Connection,
+    entidad: Entidad,
+    uuid: &str,
+    id: i64,
+) -> Result<(), DbError> {
+    for (clave, columna, codec) in CLAVES_PARTIDO {
+        let Codec::Relacion(tabla, marcador) = codec else {
+            continue;
+        };
+        if *tabla != entidad.tabla() {
+            continue;
+        }
+        conn.execute(
+            &format!(
+                "UPDATE partido SET {columna} = ?1
+                  WHERE json_extract(sync_payload, '$.{clave}') = ?2
+                    AND ({columna} IS NULL OR {columna} IN (SELECT id FROM {tabla} WHERE nombre = ?3))"
+            ),
+            params![id, uuid, marcador],
+        )?;
+    }
+    Ok(())
+}
+
+/// Lápida ganadora: borra la fila; una cancha, camiseta o botín que usan
+/// partidos (FK) se desactiva (regla 9).
+fn borrar_o_desactivar(
+    conn: &Connection,
+    entidad: Entidad,
+    id: i64,
+    remoto: &str,
+) -> Result<(), DbError> {
+    if entidad == Entidad::Partido {
+        partido_repo::borrar_con_dependencias(conn, id)?;
+        return Ok(());
+    }
+    let tabla = entidad.tabla();
+    if let Err(error) = conn.execute(&format!("DELETE FROM {tabla} WHERE id = ?1"), [id]) {
+        let error = DbError::from(error);
+        if !error.is_foreign_key() {
+            return Err(error);
+        }
+        conn.execute(
+            &format!(
+                "UPDATE {tabla} SET activa = 0, sync_base = ?1, actualizado_en = ?1,
+                        sync_payload = '{{}}' WHERE id = ?2"
+            ),
+            params![remoto, id],
+        )?;
+    }
     Ok(())
 }
 
@@ -1160,203 +1453,163 @@ mod tests {
     use super::*;
     use crate::db::Database;
 
-    fn base_con_partido() -> Database {
-        let db = Database::open_in_memory().unwrap();
-        db.conn()
-            .execute_batch(
-                "INSERT INTO cancha (id, nombre) VALUES (1, 'La Bombonera');
-                 INSERT INTO camiseta (id, nombre) VALUES (1, 'Titular');
-                 INSERT INTO partido (cancha_id, camiseta_id, fecha_hora, mes_anio, goles,
-                     resultado, clima, precio_centavos, formato_partido, uuid, updated_at)
-                 VALUES (1, 1, '2026-03-10 20:00:00', '2026-03', 2, 1, 3, 150000, 'F5',
-                     'u-1', '2026-03-10 22:00:00');",
-            )
+    fn columna(db: &Database, sql: &str) -> i64 {
+        db.conn().query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn la_migracion_conserva_las_filas_v1() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        // Base v1: esquema hasta 020 con datos y una lápida.
+        let v1 = super::super::MIGRATIONS.len() - 1;
+        for sql in &super::super::MIGRATIONS[..v1] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", v1 as i64).unwrap();
+        conn.execute_batch(
+            "INSERT INTO cancha (id, nombre, updated_at) VALUES (1, 'Norte', '2026-03-10 22:00:00');
+             INSERT INTO camiseta (id, nombre, uuid) VALUES (1, 'Titular', 'cam-1');
+             INSERT INTO botin (id, nombre, uuid) VALUES (1, 'Viejo', 'bot-1');
+             INSERT INTO partido (cancha_id, camiseta_id, fecha_hora, goles, uuid, updated_at)
+             VALUES (1, 1, '2026-03-10 20:00:00', 2, 'u-1', '2026-03-10 22:00:00');
+             INSERT INTO partido (cancha_id, camiseta_id, fecha_hora, goles, uuid)
+             VALUES (1, 1, '2026-03-11 20:00:00', 3, 'u-1');
+             DELETE FROM botin WHERE id = 1;",
+        )
+        .unwrap();
+        let antes: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sync_tombstones", [], |r| r.get(0))
             .unwrap();
-        db
-    }
+        assert_eq!(antes, 1);
+        crate::db::migrate(&conn).unwrap();
 
-    #[test]
-    fn comparar_fechas_ignora_el_separador() {
+        let contar = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(contar("SELECT COUNT(*) FROM cancha"), 1);
+        assert_eq!(contar("SELECT COUNT(*) FROM camiseta"), 1);
+        assert_eq!(contar("SELECT SUM(goles) FROM partido"), 5);
         assert_eq!(
-            comparar_fechas("2026-01-01T10:00:00", "2026-01-01 10:00:00"),
-            Ordering::Equal
+            contar("SELECT COUNT(DISTINCT uuid) FROM partido"),
+            2,
+            "el uuid repetido se regenera"
         );
         assert_eq!(
-            comparar_fechas("2026-01-01T10:00:01", "2026-01-01 10:00:00"),
-            Ordering::Greater
+            contar("SELECT COUNT(*) FROM cancha WHERE length(uuid) = 36"),
+            1
         );
-    }
-
-    #[test]
-    fn payload_usa_los_nombres_y_textos_de_c() {
-        let db = base_con_partido();
-        let payload = payload_partido(db.conn(), "u-1").unwrap().unwrap();
-        assert_eq!(payload["resultado"], "victoria");
-        assert_eq!(payload["clima"], "Lluvia");
-        assert_eq!(payload["precio"], 1500);
-        assert_eq!(payload["formato_partido"], 5);
-        assert_eq!(payload["fecha_hora"], "2026-03-10T20:00:00");
-        assert_eq!(payload["cancha_nombre"], "La Bombonera");
-        assert_eq!(payload["actualizado_en"], "2026-03-10T22:00:00");
-        assert!(payload.get("goles_equipo").is_none(), "-1 = sin marcador");
-        assert!(payload.get("id").is_none());
-    }
-
-    #[test]
-    fn aplicar_remoto_gana_solo_si_es_mas_nuevo() {
-        let mut db = base_con_partido();
-        let mut registro = json!({
-            "uuid": "u-1",
-            "updated_at_client": "2026-03-10T21:00:00",
-            "payload": payload_partido(db.conn(), "u-1").unwrap().unwrap(),
-        });
-        registro["payload"]["goles"] = json!(5);
-        // Remoto más viejo que el local (22:00): se descarta.
-        assert!(!aplicar_partido(db.conn_mut(), &registro, false).unwrap());
-        // Forzado (conservar servidor) o más nuevo: se aplica.
-        registro["updated_at_client"] = json!("2026-03-11T08:00:00");
-        assert!(aplicar_partido(db.conn_mut(), &registro, false).unwrap());
-        let (goles, precio, actualizado): (i64, i64, String) = db
-            .conn()
+        let (uuid, marca): (String, String) = conn
             .query_row(
-                "SELECT goles, precio_centavos, updated_at FROM partido WHERE uuid = 'u-1'",
+                "SELECT uuid, actualizado_en FROM camiseta WHERE id = 1",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!((goles, precio), (5, 150_000));
-        assert_eq!(actualizado, "2026-03-11 08:00:00");
-        // El cambio vino del servidor: no queda en la cola.
-        assert_eq!(contar_pendientes(db.conn()).unwrap(), 0);
-        let undo: i64 = db
-            .conn()
-            .query_row("SELECT COUNT(*) FROM undo_historial WHERE tabla = 'partido' AND operacion = 'editar'", [], |row| row.get(0))
+        assert_eq!(uuid, "cam-1", "los uuid existentes se conservan");
+        assert!(marca.ends_with('Z') && marca.len() == 24, "{marca}");
+        let (entidad, operacion): (String, String) = conn
+            .query_row(
+                "SELECT entidad, operacion FROM sync_dirty WHERE uuid = 'bot-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(
-            undo, 0,
-            "lo aplicado desde el servidor no entra al deshacer"
+            (entidad.as_str(), operacion.as_str()),
+            ("botin", "eliminar")
+        );
+        assert_eq!(
+            contar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'sync_tombstones'"),
+            0
         );
     }
 
     #[test]
-    fn aplicar_remoto_nuevo_crea_partido_y_cancha() {
-        let mut db = Database::open_in_memory().unwrap();
-        let registro = json!({
-            "uuid": "u-9",
-            "fecha": "2026-05-01T18:30:00",
-            "updated_at_client": "2026-05-01T20:00:00",
-            "payload": {"goles": 1, "asistencias": 2, "resultado": "empate",
-                        "cancha_nombre": "Nueva", "tags": ["a", "b"]}
-        });
-        assert!(aplicar_partido(db.conn_mut(), &registro, false).unwrap());
-        let (fecha, mes, resultado, tags, cancha): (String, String, i64, String, String) = db
-            .conn()
-            .query_row(
-                "SELECT p.fecha_hora, p.mes_anio, p.resultado, p.tags, c.nombre
-                   FROM partido p JOIN cancha c ON c.id = p.cancha_id WHERE p.uuid = 'u-9'",
-                [],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .unwrap();
-        assert_eq!(fecha, "2026-05-01 18:30:00");
-        assert_eq!(mes, "2026-05");
-        assert_eq!(resultado, 2);
-        assert_eq!(tags, "a,b");
-        assert_eq!(cancha, "Nueva");
-        // Borrado remoto.
-        let borrado = json!({"uuid": "u-9", "deleted": true});
-        assert!(aplicar_partido(db.conn_mut(), &borrado, false).unwrap());
-        assert!(payload_partido(db.conn(), "u-9").unwrap().is_none());
-        assert_eq!(contar_pendientes(db.conn()).unwrap(), 0);
-    }
-
-    #[test]
-    fn triggers_y_preparar_llenan_la_cola() {
+    fn los_triggers_encolan_y_preparar_completa_uuid() {
         let mut db = Database::open_in_memory().unwrap();
         db.conn()
             .execute_batch(
                 "INSERT INTO cancha (id, nombre) VALUES (1, 'C');
                  INSERT INTO camiseta (id, nombre) VALUES (1, 'K');
-                 INSERT INTO partido (cancha_id, camiseta_id, fecha_hora) VALUES (1, 1, '2026-01-01 10:00:00');",
+                 INSERT INTO partido (cancha_id, camiseta_id, fecha_hora) VALUES (1, 1, '2026-01-01 10:00:00');
+                 INSERT INTO partido_meta (partido_id, favorito) VALUES (1, 1);",
             )
             .unwrap();
-        // Sin uuid no se encola; `preparar` lo asigna y el UPDATE lo encola.
-        assert_eq!(contar_pendientes(db.conn()).unwrap(), 0);
+        assert_eq!(
+            columna(&db, "SELECT COUNT(*) FROM sync_dirty WHERE uuid IS NULL"),
+            4
+        );
         preparar(db.conn_mut()).unwrap();
-        assert_eq!(contar_pendientes(db.conn()).unwrap(), 1);
+        assert_eq!(contar_pendientes(db.conn()).unwrap(), 3);
+        let marca: String = db
+            .conn()
+            .query_row("SELECT MAX(creado_en) FROM sync_dirty", [], |r| r.get(0))
+            .unwrap();
+        assert!(marca.ends_with('Z') && marca.len() == 24, "{marca}");
+        // Borrar deja la lápida local en la cola.
+        db.conn().execute("DELETE FROM partido", []).unwrap();
         let uuid: String = db
             .conn()
-            .query_row("SELECT uuid FROM camiseta WHERE id = 1", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT uuid FROM sync_dirty WHERE entidad = 'partido' AND operacion = 'eliminar'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(uuid.len(), 36);
-        // Borrar una camiseta con uuid deja lápida.
-        db.conn().execute("DELETE FROM partido", []).unwrap();
-        db.conn().execute("DELETE FROM camiseta", []).unwrap();
-        assert_eq!(lapidas(db.conn()).unwrap().len(), 1);
-        let siguiente = siguiente_pendiente(db.conn(), 0).unwrap().unwrap();
-        assert_eq!(siguiente.operacion, "upsert");
-        assert!(
-            ultimo_pendiente(db.conn(), &siguiente.uuid)
-                .unwrap()
-                .unwrap()
-                .operacion
-                == "eliminar"
-        );
+        let lapida = registro_local(db.conn(), Entidad::Partido, &uuid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(lapida["deleted"], true);
+        assert_eq!(lapida["payload"], json!({}));
     }
 
     #[test]
-    fn entidad_gana_la_marca_mas_nueva_y_adopta_por_nombre() {
-        let mut db = Database::open_in_memory().unwrap();
-        db.conn()
-            .execute(
-                "INSERT INTO camiseta (nombre, marca, updated_at) VALUES ('Titular', 'Vieja', '2026-01-01 10:00:00')",
-                [],
-            )
-            .unwrap();
-        let item = |marca: &str, cuando: &str| {
-            json!({"uuid": "r-1", "updated_at_client": cuando,
-                   "payload": {"nombre": "titular", "marca": marca, "activa": true}})
-        };
-        // Más viejo que la local: adopta el uuid pero no pisa.
+    fn codecs_de_enums_y_fechas() {
+        assert_eq!(fecha_local("2026-11-22T21:30"), "2026-11-22 21:30:00");
+        assert_eq!(fecha_canonica("2026-11-22 21:30:15"), "2026-11-22T21:30");
+        assert!(es_fecha_hora("2026-11-22T21:30"));
+        assert!(!es_fecha_hora("2026-11-22T21:30:00"));
+        assert!(!es_fecha_hora("2026-11-22 21:30"));
+        assert_eq!(normalizar_tags(" a, b ,,c"), "a,b,c");
+        assert_eq!(formato_numero("F11"), 11);
+        let conn = Database::open_in_memory().unwrap();
+        let ida = |codec, valor: Value| desde_json(conn.conn(), codec, &valor, false).unwrap();
         assert_eq!(
-            aplicar_entidad(
-                db.conn_mut(),
-                Entidad::Camiseta,
-                &item("Remota", "2000-01-01T00:00:00.000Z")
-            )
-            .unwrap(),
-            Descarga::Omitido
+            ida(Codec::Enum(CLIMA, 0), json!("granizo")),
+            SqlValue::Integer(0)
         );
-        // Más nuevo: actualiza la misma fila (ya con el uuid remoto).
         assert_eq!(
-            aplicar_entidad(
-                db.conn_mut(),
-                Entidad::Camiseta,
-                &item("Remota", "2099-01-01T00:00:00.000Z")
-            )
-            .unwrap(),
-            Descarga::Importado
+            ida(Codec::Enum(CLIMA, 0), json!(3)),
+            SqlValue::Integer(0),
+            "sin números v1"
         );
-        let filas = filas_entidad(db.conn(), Entidad::Camiseta).unwrap();
-        assert_eq!(filas.len(), 1);
-        assert_eq!(filas[0].uuid, "r-1");
-        assert_eq!(filas[0].payload["marca"], "Remota");
-        // Borrado remoto sin lápida propia.
-        let borrado = json!({"uuid": "r-1", "deleted": true, "updated_at_client": "2099-02-01T00:00:00.000Z"});
         assert_eq!(
-            aplicar_entidad(db.conn_mut(), Entidad::Camiseta, &borrado).unwrap(),
-            Descarga::Eliminado
+            ida(Codec::Enum(TECHADA, 2), json!("parcial")),
+            SqlValue::Integer(2)
         );
-        assert!(lapidas(db.conn()).unwrap().is_empty());
+        assert_eq!(
+            ida(Codec::Superficies, json!(["tierra"])),
+            SqlValue::Integer(4)
+        );
+        assert_eq!(ida(Codec::TriEstado, json!(null)), SqlValue::Integer(0));
+        assert_eq!(ida(Codec::EnteroNulo, json!(null)), SqlValue::Integer(-1));
+        let vuelta = |codec, valor: SqlValue| a_json(conn.conn(), codec, &valor).unwrap();
+        assert_eq!(
+            vuelta(Codec::Enum(RESULTADO, 0), SqlValue::Integer(0)),
+            Value::Null
+        );
+        assert_eq!(
+            vuelta(Codec::Formato, SqlValue::Text("F7".into())),
+            json!("futbol_7")
+        );
+        assert_eq!(vuelta(Codec::Superficies, SqlValue::Integer(0)), json!([]));
+        assert_eq!(
+            vuelta(Codec::EnteroNulo, SqlValue::Integer(-1)),
+            Value::Null
+        );
+        // El precio viaja en centavos, sin pasar por pesos.
+        assert_eq!(
+            vuelta(Codec::Entero(0), SqlValue::Integer(650_050)),
+            json!(650_050)
+        );
     }
 }

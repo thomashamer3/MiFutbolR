@@ -41,9 +41,12 @@ impl DbError {
     #[must_use]
     pub fn is_foreign_key(&self) -> bool {
         match self {
-            Self::Sqlite(rusqlite::Error::SqliteFailure(err, _)) => {
+            // `ON DELETE RESTRICT` falla con SQLITE_CONSTRAINT_TRIGGER (1811), no
+            // con SQLITE_CONSTRAINT_FOREIGNKEY (787): se reconoce por el mensaje.
+            Self::Sqlite(rusqlite::Error::SqliteFailure(err, mensaje)) => {
                 matches!(err.code, rusqlite::ErrorCode::ConstraintViolation)
-                    && err.extended_code == 787 // SQLITE_CONSTRAINT_FOREIGNKEY
+                    && (err.extended_code == 787
+                        || mensaje.as_deref() == Some("FOREIGN KEY constraint failed"))
             }
             _ => false,
         }

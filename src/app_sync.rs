@@ -23,8 +23,8 @@ pub const SYNC_OPCIONES: [(&str, &str); 8] = [
         "Sube la cola y baja los cambios, en segundo plano.",
     ),
     (
-        "Subir todos los partidos",
-        "Reenvía todo el historial (el uuid evita duplicar).",
+        "Subir todo",
+        "Reenvía canchas, camisetas, botines y partidos (el uuid evita duplicar).",
     ),
     (
         "Estado y pendientes",

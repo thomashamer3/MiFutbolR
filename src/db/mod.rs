@@ -73,6 +73,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/018_reportes.sql"),
     include_str!("../../migrations/019_notificaciones.sql"),
     include_str!("../../migrations/020_equipamiento.sql"),
+    include_str!("../../migrations/021_sync_v2.sql"),
 ];
 
 /// Versión de esquema que espera esta compilación.
