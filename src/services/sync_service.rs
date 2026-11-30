@@ -364,17 +364,20 @@ impl Pasada<'_> {
         )
     }
 
-    /// `auth-refresh`: guarda el token nuevo si el servidor lo da.
-    fn refrescar_token(&mut self) -> bool {
+    /// `auth-refresh` (sección 6): con un token vencido PB no da 401 en los
+    /// registros (responde como anónimo), solo acá. 401/403 es sesión vencida;
+    /// un 2xx guarda el token nuevo si viene.
+    fn refrescar_token(&mut self) -> Result<(), Fallo> {
         let url = format!("{}/api/collections/users/auth-refresh", self.base);
-        let Ok(json) = pedir_json(self.agente, "POST", &url, &self.cfg.token, None) else {
-            return false;
+        let json = match pedir_json(self.agente, "POST", &url, &self.cfg.token, None) {
+            Err(Fallo::Http(403, _)) => return Err(Fallo::Sesion),
+            otro => otro?,
         };
-        let Some(token) = json["token"].as_str().filter(|t| !t.is_empty()) else {
-            return false;
-        };
-        self.cfg.token = token.to_string();
-        sync_repo::config_set(self.conn, "token", token).is_ok()
+        if let Some(token) = json["token"].as_str().filter(|t| !t.is_empty()) {
+            self.cfg.token = token.to_string();
+            sync_repo::config_set(self.conn, "token", token)?;
+        }
+        Ok(())
     }
 
     /// Registro remoto con ese uuid, si existe.
@@ -532,6 +535,8 @@ impl Pasada<'_> {
 
     /// Baja todo y después sube todo, en el orden del contrato (regla 7).
     fn todo(&mut self) -> Result<(), Fallo> {
+        // La sesión se renueva antes de tocar cursores o la cola.
+        self.refrescar_token()?;
         for entidad in Entidad::TODAS {
             self.fase(|pasada| pasada.bajar(entidad))?;
         }
@@ -546,7 +551,7 @@ impl Pasada<'_> {
     /// reintentar sin fin si el servidor seguía respondiendo 401).
     fn fase(&mut self, correr: impl Fn(&mut Self) -> Result<(), Fallo>) -> Result<(), Fallo> {
         match correr(self) {
-            Err(Fallo::Sesion) if self.refrescar_token() => correr(self),
+            Err(Fallo::Sesion) if self.refrescar_token().is_ok() => correr(self),
             otro => otro,
         }
     }
@@ -581,6 +586,9 @@ pub fn ejecutar(conn: &mut Connection) -> Result<Resultado, String> {
             Ok(()) => {
                 resultado.servidor = servidor;
                 return Ok(resultado);
+            }
+            Err(Fallo::Sesion) => {
+                return Err("Sesión vencida: volvé a iniciar sesión de sincronización".to_string());
             }
             Err(fallo) => fallos.push(format!("{servidor}: {fallo}")),
         }
@@ -989,7 +997,7 @@ mod tests {
         assert!(listas.windows(2).all(|par| par[0] < par[1]), "{listas:?}");
         let primer_post = peticiones
             .iter()
-            .position(|(m, _, _, _)| m == "POST")
+            .position(|(m, r, _, _)| m == "POST" && r.contains("/records"))
             .unwrap();
         assert!(listas.iter().all(|i| *i < primer_post));
         let subida = peticiones
@@ -1099,6 +1107,71 @@ mod tests {
             error.contains("HTTP 400") && error.contains("Failed to create"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn la_sync_empieza_con_auth_refresh_y_guarda_el_token_nuevo() {
+        let pb = falso(|(metodo, ruta, auth, _)| {
+            if ruta.ends_with("/auth-refresh") {
+                assert_eq!(auth, "tok");
+                return (
+                    200,
+                    r#"{"token":"tok-2","record":{"id":"usr1"}}"#.to_string(),
+                );
+            }
+            assert_eq!(auth, "tok-2", "{metodo} {ruta}");
+            if metodo == "GET" {
+                vacio()
+            } else {
+                (200, r#"{"id":"x"}"#.to_string())
+            }
+        });
+        let mut db = base_con_sesion(&pb.base);
+        let resultado = ejecutar(db.conn_mut()).unwrap();
+        assert_eq!(resultado.errores, 0, "{resultado:?}");
+        assert_eq!(Config::cargar(db.conn()).unwrap().token, "tok-2");
+        let peticiones = pb.peticiones.lock().unwrap();
+        assert_eq!(peticiones[0].0, "POST");
+        assert!(
+            peticiones[0]
+                .1
+                .ends_with("/api/collections/users/auth-refresh")
+        );
+        assert!(peticiones.len() > 1, "después del refresh sigue la sync");
+    }
+
+    #[test]
+    fn refresh_rechazado_corta_sin_tocar_registros_cursores_ni_cola() {
+        for status in [401_u16, 403] {
+            let pb = falso(move |_| (status, r#"{"message":"x","data":{}}"#.to_string()));
+            let mut db = base_con_sesion(&pb.base);
+            sync_repo::config_set(
+                db.conn(),
+                "cursor_updated:partidos_sync",
+                "2026-01-01 00:00:00.000Z",
+            )
+            .unwrap();
+            sync_repo::config_set(db.conn(), "cursor_id:partidos_sync", "abc").unwrap();
+            let pendientes = sync_repo::contar_pendientes(db.conn()).unwrap();
+            assert!(pendientes > 0);
+
+            let error = ejecutar(db.conn_mut()).unwrap_err();
+
+            assert!(error.contains("Sesión vencida"), "{status}: {error}");
+            let peticiones = pb.peticiones.lock().unwrap();
+            assert_eq!(peticiones.len(), 1, "{status}: {peticiones:?}");
+            assert!(
+                peticiones[0]
+                    .1
+                    .ends_with("/api/collections/users/auth-refresh")
+            );
+            assert_eq!(
+                sync_repo::cursor(db.conn(), Entidad::Partido).unwrap(),
+                ("2026-01-01 00:00:00.000Z".to_string(), "abc".to_string())
+            );
+            assert_eq!(sync_repo::contar_pendientes(db.conn()).unwrap(), pendientes);
+            assert_eq!(Config::cargar(db.conn()).unwrap().token, "tok");
+        }
     }
 
     #[test]
