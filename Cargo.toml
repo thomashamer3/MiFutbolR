@@ -17,6 +17,7 @@ rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 serde_json = "1"
 ureq = "3.4"
 sha2 = "0.10"
+pbkdf2 = "0.12"
 thiserror = "2"
 unicode-width = "0.2"
 tachyonfx = { version = "0.25", default-features = false, features = ["std", "std-duration"] }
@@ -38,6 +39,13 @@ harness = false
 # demasiado la velocidad de ejecución (Performance.md §1).
 [profile.dev]
 opt-level = 1
+
+# PBKDF2 hace 600.000 rondas por contraseña: sin optimizar, cada login de las pruebas tarda segundos.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
 
 # Perfil de producción: binario pequeño, rápido y sin símbolos (Performance.md §1).
 [profile.release]

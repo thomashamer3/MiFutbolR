@@ -1,5 +1,6 @@
 //! Cuentas locales, autenticación y bienvenida.
 
+use pbkdf2::pbkdf2_hmac;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -61,8 +62,8 @@ pub fn autenticar(
         if !verify_password(password, &hash) {
             return Err(ServiceError::Message("Contraseña incorrecta".to_string()));
         }
-        // Hash importado de MiFutbolC: se reemplaza por el formato propio.
-        if hash.starts_with(PREFIJO_C) {
+        // Formato viejo o con menos iteraciones: ahora que se conoce la clave, se renueva.
+        if !es_actual(&hash) {
             usuario_repo::update_password(conn, usuario.id, &hash_password(password), true)?;
         }
     }
@@ -88,10 +89,19 @@ pub fn importar_cuenta(
     Ok(usuario_repo::get(conn, id)?)
 }
 
-/// Formato almacenado de un hash de MiFutbolC: `fnv1$<salt>$<hash>`.
+/// Formato almacenado de un hash de MiFutbolC, que guarda la sal aparte:
+/// `pbkdf2-sha256$<iteraciones>$<hex>` o, en versiones viejas, FNV-1a.
 #[must_use]
 pub fn hash_mifutbolc(salt: &str, hash: &str) -> String {
-    format!("{PREFIJO_C}{salt}${hash}")
+    match hash
+        .strip_prefix(PREFIJO_PBKDF2)
+        .and_then(|resto| resto.split_once('$'))
+    {
+        Some((iteraciones, derivada)) => {
+            format!("{PREFIJO_PBKDF2}{iteraciones}${salt}${derivada}")
+        }
+        None => format!("{PREFIJO_C}{salt}${hash}"),
+    }
 }
 
 /// Cambia o quita la contraseña de una cuenta; exige la actual si la tiene.
@@ -179,13 +189,55 @@ fn validar_nombre(nombre: &str) -> Result<String, ServiceError> {
     Ok(nombre.to_string())
 }
 
+/// `pbkdf2-sha256$<iteraciones>$<salt>$<hex>`.
 fn hash_password(password: &str) -> String {
     let salt = format!("{:032x}", rand::random::<u128>());
-    let digest = Sha256::digest(format!("{salt}${password}").as_bytes());
-    format!("{salt}${}", hex(&digest))
+    let derivada = derivar(password, &salt, ITERACIONES);
+    format!("{PREFIJO_PBKDF2}{ITERACIONES}${salt}${derivada}")
 }
 
-/// Prefijo de los hashes importados de MiFutbolC.
+/// Prefijo de los hashes PBKDF2, igual que en MiFutbolC.
+const PREFIJO_PBKDF2: &str = "pbkdf2-sha256$";
+
+/// Iteraciones de PBKDF2-HMAC-SHA256 (`AUTH_PBKDF2_ITERACIONES` de MiFutbolC).
+const ITERACIONES: u32 = 600_000;
+
+/// Tope al leer un hash: una base modificada a mano no debe colgar el inicio de sesión.
+const ITERACIONES_MAX: u32 = 10_000_000;
+
+/// PBKDF2 en hexadecimal; la sal se usa como texto, igual que en MiFutbolC.
+fn derivar(password: &str, salt: &str, iteraciones: u32) -> String {
+    let mut derivada = [0_u8; 32];
+    pbkdf2_hmac::<Sha256>(
+        password.as_bytes(),
+        salt.as_bytes(),
+        iteraciones,
+        &mut derivada,
+    );
+    hex(&derivada)
+}
+
+/// Iteraciones, sal y derivada de un hash PBKDF2 almacenado.
+fn partes_pbkdf2(stored: &str) -> Option<(u32, &str, &str)> {
+    let (iteraciones, resto) = stored.strip_prefix(PREFIJO_PBKDF2)?.split_once('$')?;
+    let (salt, derivada) = resto.split_once('$')?;
+    Some((iteraciones.parse().ok()?, salt, derivada))
+}
+
+fn es_actual(stored: &str) -> bool {
+    partes_pbkdf2(stored).is_some_and(|(iteraciones, ..)| iteraciones >= ITERACIONES)
+}
+
+/// Compara sin cortar en el primer byte distinto.
+fn iguales(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0, |dif, (x, y)| dif | (x ^ y))
+            == 0
+}
+
+/// Prefijo de los hashes FNV importados de MiFutbolC.
 const PREFIJO_C: &str = "fnv1$";
 
 /// FNV-1a de 64 bits (el que usa MiFutbolC en `utils.c`).
@@ -204,18 +256,29 @@ fn hash_c(password: &str, salt: &str) -> String {
 }
 
 fn verify_password(password: &str, stored: &str) -> bool {
+    if stored.starts_with(PREFIJO_PBKDF2) {
+        return partes_pbkdf2(stored).is_some_and(|(iteraciones, salt, esperado)| {
+            (1..=ITERACIONES_MAX).contains(&iteraciones)
+                && iguales(&derivar(password, salt, iteraciones), esperado)
+        });
+    }
     if let Some(resto) = stored.strip_prefix(PREFIJO_C) {
         // shortcut: FNV no es un hash de contraseñas seguro; solo se acepta para
         // migrar cuentas de MiFutbolC y se reemplaza en el primer login correcto.
-        return resto
-            .split_once('$')
-            .is_some_and(|(salt, esperado)| hash_c(password, salt) == esperado);
+        return resto.split_once('$').is_some_and(|(salt, esperado)| {
+            // Hasta el 2026-12-22 el importador guardaba así también los PBKDF2.
+            if esperado.starts_with(PREFIJO_PBKDF2) {
+                return verify_password(password, &hash_mifutbolc(salt, esperado));
+            }
+            iguales(&hash_c(password, salt), esperado)
+        });
     }
+    // Formato propio anterior: una pasada de SHA-256.
     let Some((salt, expected)) = stored.split_once('$') else {
         return false;
     };
     let actual = hex(&Sha256::digest(format!("{salt}${password}").as_bytes()));
-    actual == expected
+    iguales(&actual, expected)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -284,8 +347,55 @@ mod tests {
         let nuevo = usuario_repo::password_hash(db.conn(), "Beto")
             .unwrap()
             .unwrap();
-        assert!(!nuevo.starts_with(PREFIJO_C), "se migró al formato propio");
+        assert!(es_actual(&nuevo), "se migró a PBKDF2");
         assert!(autenticar(db.conn(), "Beto", Some("clave")).is_ok());
+    }
+
+    /// Sal y hash que escribe `auth_build_password_hash` de MiFutbolC para «Clave123».
+    const SAL_C: &str = "00112233445566778899aabbccddeeff";
+    const PBKDF2_C: &str =
+        "pbkdf2-sha256$600000$86a7cf024ef0fe1f078ec6aa32eb2023962df97e8d6f6bf387e3bd24a3614687";
+
+    #[test]
+    fn pbkdf2_de_mifutbolc_entra_tambien_si_se_importo_mal() {
+        let db = Database::open_in_memory().unwrap();
+        let bien = hash_mifutbolc(SAL_C, PBKDF2_C);
+        importar_cuenta(db.conn(), "Beto", &bien, true).unwrap();
+        assert!(autenticar(db.conn(), "Beto", Some("mala")).is_err());
+        assert!(autenticar(db.conn(), "Beto", Some("Clave123")).is_ok());
+        let guardado = |nombre| usuario_repo::password_hash(db.conn(), nombre).unwrap();
+        assert_eq!(guardado("Beto"), Some(bien), "ya es el formato actual");
+
+        let mal = format!("fnv1${SAL_C}${PBKDF2_C}");
+        importar_cuenta(db.conn(), "Caro", &mal, true).unwrap();
+        assert!(autenticar(db.conn(), "Caro", Some("mala")).is_err());
+        assert!(autenticar(db.conn(), "Caro", Some("Clave123")).is_ok());
+        assert!(es_actual(&guardado("Caro").unwrap()));
+    }
+
+    #[test]
+    fn el_hash_sha256_anterior_entra_y_se_renueva() {
+        let db = Database::open_in_memory().unwrap();
+        let viejo = format!("sal${}", hex(&Sha256::digest(b"sal$clave")));
+        importar_cuenta(db.conn(), "Ana", &viejo, true).unwrap();
+        assert!(autenticar(db.conn(), "Ana", Some("mala")).is_err());
+        assert!(autenticar(db.conn(), "Ana", Some("clave")).is_ok());
+        let nuevo = usuario_repo::password_hash(db.conn(), "Ana").unwrap();
+        assert!(es_actual(&nuevo.unwrap()));
+        assert!(autenticar(db.conn(), "Ana", Some("clave")).is_ok());
+    }
+
+    #[test]
+    fn rechaza_hashes_pbkdf2_mal_formados() {
+        for hash in [
+            "pbkdf2-sha256$",
+            "pbkdf2-sha256$x$sal$00",
+            "pbkdf2-sha256$0$sal$00",
+            "pbkdf2-sha256$4000000000$sal$00",
+            "pbkdf2-sha256$1000$sal$",
+        ] {
+            assert!(!verify_password("clave", hash), "{hash}");
+        }
     }
 
     #[test]

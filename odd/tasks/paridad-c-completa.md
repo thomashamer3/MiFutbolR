@@ -1,0 +1,40 @@
+# Paridad completa con MiFutbolC
+
+Objetivo: corregir la importación desde MiFutbolC y agregar lo que la auditoría del 2026-12-22 encontró pendiente.
+Rama: `feat/paridad-c-completa` (desde `feat/sync-contrato-v2`). Entrega: ask-on-risk; commits por unidad, sin push.
+Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
+
+## Specs
+
+- S1. Las cuentas importadas con contraseña PBKDF2 de MiFutbolC pueden entrar, también las que ya se importaron mal; "pase las contraseñas de MiFutbolR a PBKDF2".
+- S2. La importación trae todas las tablas con equivalente (equipos de torneos, fases de temporada, química, menús personalizados, amigos, tiendas, multimedia, torneos por temporada, historial de equipamiento), convierte bien tipos de torneo y presupuestos, y avisa de lo que no copia. La sesión de sincronización no se copia: contiene un token; se avisa.
+- S3. Carrera: "Resumen narrativo automático; en Modo Retro, comparar partidos y ver recuerdos del mes".
+- S4. Resumen compartible: "Resumen anual en TXT, HTML y PDF".
+- S5. Análisis: "Comparar torneos, períodos y condiciones".
+- S6. Temporadas: "Resúmenes mensuales".
+- S7. Torneos: "Formatos de copa y grupos, equipos cargados solo por nombre, estadísticas de jugadores".
+- S8. Tiendas: "11 campos, como dirección, WhatsApp, email y rating".
+- S9. Exportar: "Exportación separada de varios módulos, como carrera o calendario".
+- S10. Ajustes: "Color de acento, reparar la base, backup por intervalo, instalar actualizaciones".
+- S11. Mejoras visuales: solo se proponen; el usuario acepta o rechaza cada una.
+
+## Tasks
+
+- [x] T1 (S1) Contraseñas PBKDF2. Ruta: inline. Riesgo: ítem 2. Prueba: `usuario_service` 8 OK; RED: "Contraseña incorrecta" con la clave correcta.
+- [ ] T2 (S8) Campos de tiendas. Ruta: inline.
+- [ ] T3 (S10) Ajustes. Ruta: inline.
+- [ ] T4 (S7) Torneos. Ruta: inline.
+- [ ] T5 (S2) Importador. Ruta: inline.
+- [ ] T6 (S3) Carrera. Ruta: inline.
+- [ ] T7 (S4) Resumen anual. Ruta: inline.
+- [ ] T8 (S5) Comparador. Ruta: inline.
+- [ ] T9 (S6) Resumen mensual. Ruta: inline.
+- [ ] T10 (S9) Exportar por módulo. Ruta: inline.
+- [ ] T11 (S1-S10) README y cierre. Ruta: inline.
+
+## Log
+
+- L1 (2026-12-22) Pedido original: "Si hazlo y agrega todo lo que falta y si ves alguna Mejora visual dimela y la acepto o no"
+- L2 "Todo lo que falta" es la tabla de la auditoría previa (Engram 146).
+- L3 `crates/mifutbol-core` de MiFutbolGPUI parte del mismo código y ya resolvió parte de esto: se reutiliza.
+- L4 Cambios previos del usuario sin commit que no se tocan ni se incluyen: `[lints.rust]` en `Cargo.toml`, `scripts/c_golden/`, `tests/fixtures/c_golden/`, `tests/golden_c.rs`.
