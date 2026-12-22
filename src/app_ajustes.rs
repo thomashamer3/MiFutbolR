@@ -222,9 +222,15 @@ impl App {
                     Ok(copiadas) => format!("Imágenes copiadas: {copiadas}"),
                     Err(error) => format!("No se pudieron copiar las imágenes: {error}"),
                 };
+                let mut avisos = resumen.advertencias.clone();
+                avisos.extend(legacy_import_service::aviso_imagenes(
+                    self.db.conn(),
+                    &self.paths.images_dir,
+                ));
+                let avisos: String = avisos.iter().map(|a| format!("Aviso: {a}\n")).collect();
                 self.status = format!("Importadas {} filas", resumen.total());
                 self.modal = Some(Modal::Info(format!(
-                    "Importación completada: {} filas.\n{imagenes}\n\n{}",
+                    "Importación completada: {} filas.\n{imagenes}\n{avisos}\n{}",
                     resumen.total(),
                     detalle
                 )));

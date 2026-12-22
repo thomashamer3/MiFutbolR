@@ -64,6 +64,10 @@ fn main() -> anyhow::Result<()> {
                 ),
                 Err(error) => println!("  aviso: no se pudieron copiar las imágenes: {error}"),
             }
+            if let Some(aviso) = legacy_import_service::aviso_imagenes(db.conn(), &paths.images_dir)
+            {
+                println!("  aviso: {aviso}");
+            }
             return Ok(());
         }
         Some("--importar-perfiles") => {

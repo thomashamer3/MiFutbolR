@@ -10,3 +10,9 @@ CREATE TABLE IF NOT EXISTS torneo_jugador (
     PRIMARY KEY (torneo_id, jugador_id)
 );
 CREATE INDEX IF NOT EXISTS idx_torneo_jugador_jugador ON torneo_jugador(jugador_id);
+
+-- Copas importadas antes de que existieran las rondas: su fixture es de todos contra todos.
+UPDATE undo_control SET suspendido = 1 WHERE id = 1;
+UPDATE torneo SET tipo_torneo = 0
+ WHERE tipo_torneo IN (2, 3) AND id IN (SELECT torneo_id FROM partido_torneo);
+UPDATE undo_control SET suspendido = 0 WHERE id = 1;

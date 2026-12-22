@@ -24,7 +24,7 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 - [x] T2 (S8) Campos de tiendas. Ruta: inline. Riesgo: ninguno (columnas nuevas con valor por defecto). Prueba: `tienda_guarda_contacto_productos_y_puntaje`.
 - [x] T3 (S10) Ajustes. Ruta: inline. Riesgo: ítem 2 (ejecuta un instalador descargado; exige SHA-256 y confirmación). Prueba: lib 250 OK, `ajustes_ui` 9, `arranque_ui` 7, `paridad_completa_ui` 3.
 - [x] T4 (S7) Torneos. Ruta: inline. Riesgo: ninguno (tabla nueva; los torneos de liga conservan su comportamiento). Prueba: nextest de torneos, paridad y deshacer 25/25.
-- [ ] T5 (S2) Importador. Ruta: inline.
+- [x] T5 (S2) Importador. Ruta: inline. Riesgo: ítem 1 (datos importados). Prueba: nextest importación, perfiles y ajustes 46/46; copia de la base real, ver L5.
 - [ ] T6 (S3) Carrera. Ruta: inline.
 - [ ] T7 (S4) Resumen anual. Ruta: inline.
 - [ ] T8 (S5) Comparador. Ruta: inline.
@@ -38,3 +38,4 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 - L2 "Todo lo que falta" es la tabla de la auditoría previa (Engram 146).
 - L3 `crates/mifutbol-core` de MiFutbolGPUI parte del mismo código y ya resolvió parte de esto: se reutiliza.
 - L4 Cambios previos del usuario sin commit que no se tocan ni se incluyen: `[lints.rust]` en `Cargo.toml`, `scripts/c_golden/`, `tests/fixtures/c_golden/`, `tests/golden_c.rs`.
+- L5 (2026-12-22, evidencia T5): importada una copia temporal de `mifutbol_Hamer.db` (ya borrada). Importes idénticos en centavos, `foreign_key_check` vacío, `integrity_check` ok, original sin cambios (mismo SHA-256). No se copian: sesión de sincronización, `comparacion_historial` (MiFutbolC la crea y no la usa) y los datos calculados.

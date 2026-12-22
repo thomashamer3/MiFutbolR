@@ -7,7 +7,10 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::db::DbError;
+use crate::db::torneo_repo;
 
 /// Error de importación.
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +27,9 @@ pub enum ImportError {
     /// Error de SQLite.
     #[error("SQLite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    /// Error de persistencia.
+    #[error(transparent)]
+    Db(#[from] DbError),
     /// Error de E/S.
     #[error("E/S: {0}")]
     Io(String),
@@ -69,7 +75,17 @@ const TABLAS: &[&str] = &[
     "torneo",
     "partido_torneo",
     "equipo_historial",
+    "equipo_torneo",
     "temporada",
+    "temporada_fase",
+    "torneo_temporada",
+    "tienda",
+    "media",
+    "amigo",
+    "equipamiento_historial",
+    "notificacion",
+    "reporte_generado",
+    "partido_clima_pendiente",
     // Módulos portados de MiFutbolC (mismas tablas y columnas); después de
     // camiseta y partido por sus claves foráneas.
     "bienestar_habito",
@@ -100,6 +116,31 @@ const SEMBRADAS: &[&str] = &[
     "bienestar_salud",
     "coleccion",
     "ia_config",
+];
+
+/// Tablas de MiFutbolC que no entran en el aviso de «sin equivalente»: las trata
+/// otra función, o son datos que aquí se calculan o ajustes de su consola.
+const APARTE: &[&str] = &[
+    "settings",
+    "custom_menus",
+    "quimica_jugador_estadistica",
+    "reporte_config",
+    "usuario",
+    "estadistica",
+    "jugador_estadisticas",
+    "equipo_torneo_nombre",
+    "equipo_torneo_estadisticas",
+    "mensual_resumen",
+    "temporada_resumen",
+    "perfil_usuario_ia",
+    "partido_id_secuencia",
+    "partido_listado_config",
+    "atajo_config",
+    "backup_config",
+    "sync_config",
+    "sync_dirty",
+    "sync_conflicto",
+    "sync_tombstones",
 ];
 
 /// Importa una base legacy sobre una conexión destino vacía.
@@ -141,16 +182,20 @@ pub fn importar(conn: &mut Connection, ruta: &Path) -> Result<ImportResumen, Imp
     Ok(resumen)
 }
 
-/// Copia a `destino` (el `Imagenes/` de MiFutbolR) los archivos de las carpetas
-/// `Imagenes/` e `images/` de MiFutbolC, buscadas junto a la base legacy y en la
-/// carpeta de arriba. El origen solo se lee; un archivo que ya existe con el
-/// mismo nombre se saltea (las rutas guardadas son `Imagenes/<nombre>`).
+/// Copia a `destino` (el `Imagenes/` de esta aplicación) los archivos de las
+/// carpetas `Imagenes/` e `images/` de MiFutbolC, buscadas junto a la base legacy,
+/// en la carpeta de arriba y en `Documentos/MiFutbolC`. El origen solo se lee; un
+/// archivo que ya existe con el mismo nombre se saltea (las rutas guardadas son `Imagenes/<nombre>`).
 /// Devuelve cuántos archivos se copiaron.
 pub fn copiar_imagenes(ruta_db: &Path, destino: &Path) -> Result<usize, ImportError> {
     let io = |error: std::io::Error| ImportError::Io(error.to_string());
     let base = ruta_db.parent().unwrap_or(Path::new(""));
+    let documentos = destino.ancestors().nth(2).map(|d| d.join("MiFutbolC"));
     let mut copiados = 0;
-    for dir in [Some(base), base.parent()].into_iter().flatten() {
+    for dir in [Some(base), base.parent(), documentos.as_deref()]
+        .into_iter()
+        .flatten()
+    {
         for carpeta in ["Imagenes", "images"] {
             let Ok(entradas) = std::fs::read_dir(dir.join(carpeta)) else {
                 continue;
@@ -168,6 +213,35 @@ pub fn copiar_imagenes(ruta_db: &Path, destino: &Path) -> Result<usize, ImportEr
         }
     }
     Ok(copiados)
+}
+
+/// Imágenes que citan los datos y no están en la carpeta `imagenes`.
+pub fn imagenes_ausentes(conn: &Connection, imagenes: &Path) -> Result<Vec<String>, ImportError> {
+    let mut stmt = conn.prepare(
+        "SELECT imagen_ruta FROM camiseta UNION SELECT imagen_ruta FROM botin
+          UNION SELECT imagen_ruta FROM cancha UNION SELECT imagen_ruta FROM equipo",
+    )?;
+    let rutas = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(rutas
+        .into_iter()
+        .filter(|ruta| {
+            Path::new(ruta)
+                .file_name()
+                .is_some_and(|nombre| !imagenes.join(nombre).is_file())
+        })
+        .collect())
+}
+
+/// Aviso con las imágenes que los datos citan y no se encontraron.
+#[must_use]
+pub fn aviso_imagenes(conn: &Connection, imagenes: &Path) -> Option<String> {
+    match imagenes_ausentes(conn, imagenes) {
+        Ok(faltan) if faltan.is_empty() => None,
+        Ok(faltan) => Some(format!("Faltan imágenes: {}", faltan.join(", "))),
+        Err(error) => Some(format!("No se pudieron revisar las imágenes: {error}")),
+    }
 }
 
 /// URI `file:` de solo lectura (rusqlite abre las conexiones con URIs habilitadas).
@@ -243,9 +317,27 @@ fn importar_adjunta(conn: &mut Connection) -> Result<ImportResumen, ImportError>
             .map(|columna| format!("\"{columna}\""))
             .collect::<Vec<_>>()
             .join(", ");
-        let lista_origen = columnas_origen.to_vec().join(", ");
+        // C admite NULL donde aquí la columna es obligatoria.
+        let defectos = defectos(&tx, tabla)?;
+        let lista_origen = columnas_destino
+            .iter()
+            .zip(columnas_origen)
+            .map(|(columna, expresion)| {
+                match defectos.iter().find(|(nombre, _)| nombre == columna) {
+                    Some((_, defecto)) => format!("IFNULL({expresion}, ({defecto}))"),
+                    None => expresion,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        // C repite el torneo una vez por fase de la temporada; aquí va una sola vez.
+        let distinto = if *tabla == "torneo_temporada" {
+            "DISTINCT"
+        } else {
+            ""
+        };
         let sql = format!(
-            "INSERT INTO main.\"{tabla}\" ({lista_destino}) SELECT {lista_origen} FROM legacy.\"{tabla}\""
+            "INSERT INTO main.\"{tabla}\" ({lista_destino}) SELECT {distinto} {lista_origen} FROM legacy.\"{tabla}\""
         );
         tx.execute(&sql, [])?;
         let filas = tx.changes() as usize;
@@ -272,11 +364,309 @@ fn importar_adjunta(conn: &mut Connection) -> Result<ImportResumen, ImportError>
         [],
     )?;
 
+    completar_torneos(&tx, &tablas_legacy, &mut resumen)?;
+    tx.execute(
+        "UPDATE torneo SET cantidad_equipos =
+            (SELECT COUNT(*) FROM equipo_torneo WHERE torneo_id = torneo.id)",
+        [],
+    )?;
+
     preferencias_legacy(&tx, &tablas_legacy)?;
     poblar_canchas_hijas(&tx)?;
+    convertir_quimica(&tx, &tablas_legacy, &mut resumen)?;
+    avisos(&tx, &tablas_legacy, &mut resumen)?;
     tx.execute("UPDATE undo_control SET suspendido = 0 WHERE id = 1", [])?;
     tx.commit()?;
     Ok(resumen)
+}
+
+/// Equipos cargados solo por nombre, estadísticas de jugadores y fixtures de copa.
+fn completar_torneos(
+    conn: &Connection,
+    tablas_legacy: &[String],
+    resumen: &mut ImportResumen,
+) -> Result<(), ImportError> {
+    let hay = |nombre: &str| tablas_legacy.iter().any(|tabla| tabla == nombre);
+    if hay("equipo_torneo_nombre") {
+        let nombres: Vec<(i64, String)> = conn
+            .prepare(
+                "SELECT torneo_id, TRIM(nombre) FROM legacy.equipo_torneo_nombre
+                  WHERE TRIM(nombre) <> '' AND torneo_id IN (SELECT id FROM main.torneo)
+                  ORDER BY id",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (torneo, nombre) in &nombres {
+            let equipo = match torneo_repo::equipo_por_nombre(conn, *torneo, nombre)? {
+                Some(equipo) => equipo,
+                None => torneo_repo::crear_equipo_por_nombre(conn, nombre)?,
+            };
+            conn.execute(
+                "INSERT OR IGNORE INTO main.equipo_torneo (torneo_id, equipo_id) VALUES (?1, ?2)",
+                params![torneo, equipo],
+            )?;
+        }
+        resumen
+            .tablas
+            .push(("equipo_torneo_nombre".to_string(), nombres.len()));
+    }
+    if hay("jugador_estadisticas") {
+        let filas = conn.execute(
+            "INSERT INTO main.torneo_jugador
+                (torneo_id, jugador_id, goles, asistencias, amarillas, rojas, minutos)
+             SELECT torneo_id, jugador_id, MAX(IFNULL(SUM(goles), 0), 0),
+                    MAX(IFNULL(SUM(asistencias), 0), 0), MAX(IFNULL(SUM(tarjetas_amarillas), 0), 0),
+                    MAX(IFNULL(SUM(tarjetas_rojas), 0), 0), MAX(IFNULL(SUM(minutos_jugados), 0), 0)
+               FROM legacy.jugador_estadisticas
+              WHERE torneo_id IN (SELECT id FROM main.torneo)
+                AND jugador_id IN (SELECT id FROM main.jugador)
+              GROUP BY torneo_id, jugador_id",
+            [],
+        )?;
+        resumen
+            .tablas
+            .push(("jugador_estadisticas".to_string(), filas));
+    }
+    // En C una copa también juega todos contra todos: con partidos ya cargados
+    // sigue así; sin partidos, aquí arma sus rondas de verdad.
+    let ligas: Option<String> = conn.query_row(
+        "SELECT group_concat(nombre, ', ') FROM main.torneo t WHERE tipo_torneo IN (2, 3)
+            AND EXISTS (SELECT 1 FROM main.partido_torneo WHERE torneo_id = t.id)",
+        [],
+        |row| row.get(0),
+    )?;
+    if let Some(ligas) = ligas {
+        conn.execute(
+            "UPDATE main.torneo SET tipo_torneo = 0 WHERE tipo_torneo IN (2, 3)
+                AND EXISTS (SELECT 1 FROM main.partido_torneo WHERE torneo_id = torneo.id)",
+            [],
+        )?;
+        resumen.advertencias.push(format!(
+            "Copas que MiFutbolC jugaba de todos contra todos, quedan como «Solo ida»: {ligas}"
+        ));
+    }
+    Ok(())
+}
+
+/// MiFutbolC anota la química por partido y por nombre escrito a mano; aquí es una
+/// dupla de jugadores con totales. Cada dupla es el usuario con un compañero, y los
+/// nombres que no están en ningún equipo entran en un equipo inactivo propio.
+fn convertir_quimica(
+    conn: &Connection,
+    tablas_legacy: &[String],
+    resumen: &mut ImportResumen,
+) -> Result<(), rusqlite::Error> {
+    const TABLA: &str = "quimica_jugador_estadistica";
+    const EQUIPO: &str = "Compañeros de MiFutbolC";
+    if !tablas_legacy.iter().any(|tabla| tabla == TABLA) {
+        return Ok(());
+    }
+    let origen = columnas(conn, TABLA, true)?;
+    if !origen.iter().any(|columna| columna == "partido_id") {
+        let filas: i64 =
+            conn.query_row(&format!("SELECT COUNT(*) FROM legacy.{TABLA}"), [], |row| {
+                row.get(0)
+            })?;
+        if filas > 0 {
+            resumen.advertencias.push(format!(
+                "Química: {filas} registros con un formato desconocido no se copiaron"
+            ));
+        }
+        return Ok(());
+    }
+    // Las bases viejas no tienen todas las columnas.
+    let texto = |columna: &str| {
+        if origen.iter().any(|c| c == columna) {
+            format!("TRIM(IFNULL(q.\"{columna}\", ''))")
+        } else {
+            "''".to_string()
+        }
+    };
+    let numero = |columna: &str| {
+        if origen.iter().any(|c| c == columna) {
+            format!("MAX(IFNULL(q.\"{columna}\", 0), 0)")
+        } else {
+            "0".to_string()
+        }
+    };
+    let (jugador, asistido) = (texto("jugador"), texto("companero_asistido"));
+    let (comentario, posicion) = (texto("comentario"), texto("posicion"));
+    let rating = numero("rating");
+    let sql = format!(
+        "SELECT companero, COUNT(*), COUNT(DISTINCT partido_id),
+                COUNT(DISTINCT CASE WHEN resultado = 1 THEN partido_id END),
+                SUM(goles), SUM(asistencias), IFNULL(group_concat(NULLIF(nota, ''), ' · '), '')
+           FROM (SELECT q.id AS id, q.partido_id AS partido_id, p.resultado AS resultado,
+                        CASE WHEN {jugador} <> '' THEN {jugador} ELSE {asistido} END AS companero,
+                        {goles} AS goles, {propias} + {al_usuario} + {del_usuario} AS asistencias,
+                        LTRIM({comentario}
+                          || CASE WHEN {posicion} <> '' THEN ' · Posición: ' || {posicion} ELSE '' END
+                          || CASE WHEN {jugador} <> '' AND {asistido} <> '' THEN ' · Asistió a ' || {asistido} ELSE '' END
+                          || CASE WHEN {rating} > 0 THEN ' · Rating ' || {rating} ELSE '' END, ' ·') AS nota
+                   FROM legacy.{TABLA} q LEFT JOIN legacy.partido p ON p.id = q.partido_id
+                  ORDER BY q.id)
+          GROUP BY companero COLLATE NOCASE ORDER BY MIN(id)",
+        goles = numero("goles"),
+        propias = numero("asistencias"),
+        al_usuario = numero("asistencias_al_usuario"),
+        del_usuario = numero("asistencias_del_usuario"),
+    );
+    type Dupla = (String, i64, i64, i64, i64, i64, String);
+    let duplas: Vec<Dupla> = conn
+        .prepare(&sql)?
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    if duplas.is_empty() {
+        return Ok(());
+    }
+
+    let usuario: String = if tablas_legacy.iter().any(|tabla| tabla == "usuario") {
+        conn.query_row(
+            "SELECT TRIM(nombre) FROM legacy.usuario WHERE TRIM(nombre) <> '' ORDER BY id LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    }
+    .unwrap_or_else(|| "Usuario".to_string());
+
+    let mut equipo: Option<i64> = None;
+    let mut agregados: Vec<String> = Vec::new();
+    let mut id_de = |nombre: &str| -> Result<i64, rusqlite::Error> {
+        let existente = conn
+            .query_row(
+                "SELECT id FROM main.jugador WHERE TRIM(nombre) = ?1 COLLATE NOCASE ORDER BY id LIMIT 1",
+                [nombre],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existente {
+            return Ok(id);
+        }
+        // Un equipo admite 100 números: al llenarse se abre otro.
+        let numero = agregados.len() % 100;
+        if numero == 0 {
+            equipo = None;
+        }
+        let equipo_id = match equipo {
+            Some(id) => id,
+            None => {
+                conn.execute(
+                    "INSERT INTO main.equipo (nombre, activa) VALUES (?1, 0)",
+                    [EQUIPO],
+                )?;
+                *equipo.insert(conn.last_insert_rowid())
+            }
+        };
+        conn.execute(
+            "INSERT INTO main.jugador (equipo_id, nombre, numero, posicion) VALUES (?1, ?2, ?3, 2)",
+            params![equipo_id, nombre, numero as i64],
+        )?;
+        agregados.push(nombre.to_string());
+        Ok(conn.last_insert_rowid())
+    };
+
+    let usuario_id = id_de(&usuario)?;
+    let (mut convertidas, mut omitidas) = (0, 0);
+    for (companero, filas, partidos, victorias, goles, asistencias, nota) in duplas {
+        let companero_id = if companero.is_empty() {
+            usuario_id
+        } else {
+            id_de(&companero)?
+        };
+        // Sin compañero, o con el propio usuario, no hay dupla.
+        if companero_id == usuario_id {
+            omitidas += filas;
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO main.quimica_jugador_estadistica
+                (jugador1_id, jugador2_id, partidos, victorias, goles, asistencias, comentario)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                usuario_id,
+                companero_id,
+                partidos,
+                victorias,
+                goles,
+                asistencias,
+                nota
+            ],
+        )?;
+        convertidas += filas;
+    }
+    resumen
+        .tablas
+        .push((TABLA.to_string(), convertidas as usize));
+    if !agregados.is_empty() {
+        resumen.advertencias.push(format!(
+            "Química: estos nombres no estaban en ningún equipo y se agregaron al equipo inactivo «{EQUIPO}»: {}",
+            agregados.join(", ")
+        ));
+    }
+    if omitidas > 0 {
+        resumen.advertencias.push(format!(
+            "Química: {omitidas} registros sin compañero no se copiaron"
+        ));
+    }
+    Ok(())
+}
+
+/// Anota lo que no pudo entrar igual que en el origen.
+fn avisos(
+    conn: &Connection,
+    tablas_legacy: &[String],
+    resumen: &mut ImportResumen,
+) -> Result<(), rusqlite::Error> {
+    if tablas_legacy.iter().any(|tabla| tabla == "sync_config") {
+        let configurada: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM legacy.sync_config)",
+            [],
+            |row| row.get(0),
+        )?;
+        if configurada {
+            resumen.advertencias.push(
+                "La sesión de sincronización no se copia: vuelve a iniciarla en Sincronización"
+                    .to_string(),
+            );
+        }
+    }
+    let mut ajenas = Vec::new();
+    for tabla in tablas_legacy {
+        if tabla.starts_with("sqlite_")
+            || TABLAS.contains(&tabla.as_str())
+            || APARTE.contains(&tabla.as_str())
+        {
+            continue;
+        }
+        let filas: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM legacy.\"{tabla}\""),
+            [],
+            |row| row.get(0),
+        )?;
+        if filas > 0 {
+            ajenas.push(format!("{tabla} ({filas})"));
+        }
+    }
+    if !ajenas.is_empty() {
+        resumen.advertencias.push(format!(
+            "Sin equivalente en MiFutbolR, no se copiaron: {}",
+            ajenas.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 fn poblar_canchas_hijas(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -309,6 +699,23 @@ fn poblar_canchas_hijas(conn: &Connection) -> Result<(), rusqlite::Error> {
 }
 
 fn preferencias_legacy(conn: &Connection, tablas_legacy: &[String]) -> Result<(), rusqlite::Error> {
+    let hay = |nombre: &str| tablas_legacy.iter().any(|tabla| tabla == nombre);
+    if hay("custom_menus") {
+        conn.execute(
+            "INSERT OR REPLACE INTO main.custom_menus (menu_name, enabled)
+             SELECT menu_name, IFNULL(enabled, 0) <> 0 FROM legacy.custom_menus",
+            [],
+        )?;
+    }
+    if hay("backup_config") {
+        conn.execute(
+            "UPDATE main.settings SET copia_horas = IFNULL(
+                (SELECT MIN(MAX(intervalo_horas, 1), 8760) FROM legacy.backup_config
+                  WHERE id = 1 AND activo = 1), 0)
+              WHERE id = 1",
+            [],
+        )?;
+    }
     if !tablas_legacy.iter().any(|tabla| tabla == "settings") {
         return Ok(());
     }
@@ -328,6 +735,11 @@ fn preferencias_legacy(conn: &Connection, tablas_legacy: &[String]) -> Result<()
             && origen.iter().any(|columna| columna == *campo)
     })
     .map(|campo| format!("\"{campo}\" = (SELECT \"{campo}\" FROM legacy.settings WHERE id = 1)"))
+    .chain(origen.iter().any(|columna| columna == "acento").then(|| {
+        "\"acento\" = (SELECT CASE WHEN \"acento\" BETWEEN 1 AND 5 THEN \"acento\" ELSE 0 END
+                         FROM legacy.settings WHERE id = 1)"
+            .to_string()
+    }))
     .collect();
     if asignaciones.is_empty() {
         return Ok(());
@@ -353,6 +765,16 @@ fn columnas(conn: &Connection, tabla: &str, legacy: bool) -> Result<Vec<String>,
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(columnas)
+}
+
+/// Columnas obligatorias de la tabla destino con su valor por defecto.
+fn defectos(conn: &Connection, tabla: &str) -> Result<Vec<(String, String)>, rusqlite::Error> {
+    conn.prepare(
+        "SELECT name, dflt_value FROM pragma_table_info(?1)
+          WHERE \"notnull\" = 1 AND dflt_value IS NOT NULL",
+    )?
+    .query_map([tabla], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
 }
 
 /// Devuelve las columnas destino y sus expresiones de origen.
@@ -381,6 +803,67 @@ fn mapear(tabla: &str, destino: &[String], origen: &[String]) -> (Vec<String>, V
                     Some("0".to_string())
                 }
             }
+            ("equipamiento_historial", "precio_centavos") => {
+                Some("MAX(CAST(ROUND(IFNULL(\"precio\", 0) * 100) AS INTEGER), 0)".to_string())
+            }
+            ("equipamiento_historial", "rating") => {
+                Some("MIN(MAX(IFNULL(\"rating\", 5), 1), 10)".to_string())
+            }
+            ("presupuesto_mensual", "presupuesto_total_centavos") if tiene("presupuesto_total") => {
+                Some("\"presupuesto_total\" * 100".to_string())
+            }
+            ("presupuesto_mensual", "limite_gasto_centavos") if tiene("limite_gasto") => {
+                Some("\"limite_gasto\" * 100".to_string())
+            }
+            // C: 0 = ida y vuelta, 1 = solo ida; aquí es al revés.
+            ("torneo", "tipo_torneo") if tiene("tipo_torneo") => Some(
+                "CASE \"tipo_torneo\" WHEN 0 THEN 1 WHEN 1 THEN 0 ELSE \"tipo_torneo\" END".to_string(),
+            ),
+            ("torneo", "equipo_fijo_id") if tiene("equipo_fijo_id") => Some(
+                "CASE WHEN \"equipo_fijo_id\" > 0 THEN \"equipo_fijo_id\" END".to_string(),
+            ),
+            ("temporada_fase", "tipo") if tiene("tipo_fase") => Some(
+                "CASE \"tipo_fase\" WHEN '0' THEN 'pretemporada' WHEN '1' THEN 'regular' WHEN '2' THEN 'postemporada' ELSE \"tipo_fase\" END".to_string(),
+            ),
+            ("tienda", "tipo") => Some(
+                "CASE \"tipo\" WHEN 1 THEN 'Online' WHEN 2 THEN 'Física' WHEN 3 THEN 'Online y física' ELSE '' END".to_string(),
+            ),
+            ("tienda", "rango_precio") => Some(
+                "CASE \"rango_precio\" WHEN 1 THEN 'Económico' WHEN 2 THEN 'Medio' WHEN 3 THEN 'Premium' ELSE '' END".to_string(),
+            ),
+            ("tienda", "productos") if tiene("vende_botines") => Some(
+                "RTRIM(CASE WHEN \"vende_botines\" THEN 'Botines, ' ELSE '' END
+                    || CASE WHEN \"vende_camisetas\" THEN 'Camisetas, ' ELSE '' END
+                    || CASE WHEN \"vende_pelotas\" THEN 'Pelotas, ' ELSE '' END
+                    || CASE WHEN \"vende_equipamiento\" THEN 'Equipamiento, ' ELSE '' END
+                    || CASE WHEN \"vende_accesorios\" THEN 'Accesorios, ' ELSE '' END, ', ')"
+                    .to_string(),
+            ),
+            ("tienda", "rating") if tiene("rating") => {
+                Some("MIN(MAX(IFNULL(\"rating\", 0), 0), 10)".to_string())
+            }
+            ("tienda", "mercadopago") if tiene("mercadopago") => {
+                Some("IFNULL(\"mercadopago\", 0) <> 0".to_string())
+            }
+            ("tienda", "created_at") if tiene("fecha_agregado") => {
+                Some("\"fecha_agregado\"".to_string())
+            }
+            ("media", "tipo") => Some(
+                "CASE \"tipo\" WHEN 2 THEN 'foto' WHEN 3 THEN 'articulo' WHEN 4 THEN 'audio' ELSE 'video' END".to_string(),
+            ),
+            ("media", "titulo") => Some("IFNULL(\"titulo\", '')".to_string()),
+            ("media", "partido_id") => Some(
+                "CASE WHEN \"partido_id\" IN (SELECT id FROM legacy.partido) THEN \"partido_id\" END".to_string(),
+            ),
+            ("amigo", "goles" | "asistencias" | "partidos") if tiene(&format!("{columna}_total")) => {
+                Some(format!("\"{columna}_total\""))
+            }
+            ("amigo", "mejor_rendimiento") => {
+                Some("CAST(ROUND(\"mejor_rendimiento\") AS INTEGER)".to_string())
+            }
+            ("notificacion", "titulo") => Some(
+                "CASE \"tipo\" WHEN 'lesion' THEN 'Lesión' WHEN 'finanza' THEN 'Finanza' WHEN 'torneo' THEN 'Torneo' WHEN 'cumpleanos' THEN 'Cumpleaños' ELSE 'General' END".to_string(),
+            ),
             ("equipo", "tipo_futbol") if tiene("tipo_futbol") => Some(
                 "CASE \"tipo_futbol\" WHEN 5 THEN 0 WHEN 7 THEN 1 WHEN 8 THEN 2 WHEN 11 THEN 3 ELSE \"tipo_futbol\" END".to_string(),
             ),
@@ -769,5 +1252,234 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM coleccion", [], |row| row.get(0))
             .unwrap();
         assert_eq!(total, 3, "las colecciones por defecto siguen");
+    }
+
+    /// Tablas con el esquema real de MiFutbolC que aquí tienen otra forma.
+    fn crear_legacy_completa(ruta: &Path) {
+        crear_legacy(ruta);
+        Connection::open(ruta)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE usuario (id INTEGER PRIMARY KEY, nombre TEXT NOT NULL);
+                 CREATE TABLE equipo (id INTEGER PRIMARY KEY, nombre TEXT, tipo INTEGER, tipo_futbol INTEGER, num_jugadores INTEGER, partido_id INTEGER DEFAULT -1, imagen_ruta TEXT, activa INTEGER DEFAULT 1);
+                 CREATE TABLE jugador (id INTEGER PRIMARY KEY, equipo_id INTEGER, nombre TEXT, numero INTEGER, posicion INTEGER, es_capitan INTEGER);
+                 CREATE TABLE torneo (id INTEGER PRIMARY KEY, nombre TEXT, tiene_equipo_fijo INTEGER, equipo_fijo_id INTEGER DEFAULT -1, cantidad_equipos INTEGER, tipo_torneo INTEGER, formato_torneo INTEGER);
+                 CREATE TABLE equipo_torneo (torneo_id INTEGER, equipo_id INTEGER, PRIMARY KEY(torneo_id, equipo_id));
+                 CREATE TABLE temporada (id INTEGER PRIMARY KEY, nombre TEXT, anio INTEGER, fecha_inicio TEXT, fecha_fin TEXT, estado TEXT, descripcion TEXT);
+                 CREATE TABLE temporada_fase (id INTEGER PRIMARY KEY, temporada_id INTEGER, nombre TEXT, tipo_fase TEXT, fecha_inicio TEXT, fecha_fin TEXT, descripcion TEXT);
+                 CREATE TABLE torneo_temporada (id INTEGER PRIMARY KEY, torneo_id INTEGER, temporada_id INTEGER, fase_id INTEGER, orden_en_temporada INTEGER);
+                 CREATE TABLE presupuesto_mensual (id INTEGER PRIMARY KEY, mes_anio TEXT, presupuesto_total INTEGER, limite_gasto INTEGER, alertas_habilitadas INTEGER, fecha_creacion TEXT, fecha_modificacion TEXT);
+                 CREATE TABLE quimica_jugador_estadistica (id INTEGER PRIMARY KEY, partido_id INTEGER, jugador TEXT, posicion TEXT DEFAULT '', goles INTEGER DEFAULT 0, asistencias INTEGER DEFAULT 0, asistencias_al_usuario INTEGER DEFAULT 0, comentario TEXT DEFAULT '', companero_asistido TEXT DEFAULT '', asistencias_del_usuario INTEGER DEFAULT 0, rating INTEGER DEFAULT 0);
+                 CREATE TABLE tienda (id INTEGER PRIMARY KEY, nombre TEXT, tipo INTEGER, url TEXT, direccion TEXT, telefono TEXT, whatsapp TEXT, instagram TEXT, email TEXT, vende_botines INTEGER, vende_camisetas INTEGER, vende_pelotas INTEGER, vende_equipamiento INTEGER, vende_accesorios INTEGER, rango_precio INTEGER, tiene_envio INTEGER, mercadopago INTEGER, rating INTEGER, favorito INTEGER, notas TEXT, fecha_agregado TEXT);
+                 CREATE TABLE media (id INTEGER PRIMARY KEY, partido_id INTEGER DEFAULT 0, tipo INTEGER, titulo TEXT, url TEXT, descripcion TEXT, fecha TEXT);
+                 CREATE TABLE amigo (id INTEGER PRIMARY KEY, nombre TEXT, posicion TEXT, goles_total INTEGER, asistencias_total INTEGER, partidos_total INTEGER, mejor_rendimiento REAL, notas TEXT);
+                 CREATE TABLE equipamiento_historial (id INTEGER PRIMARY KEY, tipo INTEGER, marca TEXT, modelo TEXT, fecha_compra TEXT, precio REAL, partidos_usados INTEGER, estado_fisico INTEGER, rating INTEGER, notas TEXT, activo INTEGER);
+                 CREATE TABLE notificacion (id INTEGER PRIMARY KEY, tipo TEXT, mensaje TEXT, leida INTEGER, fecha TEXT);
+                 CREATE TABLE custom_menus (id INTEGER PRIMARY KEY, menu_name TEXT UNIQUE, enabled INTEGER);
+                 CREATE TABLE partido_torneo (id INTEGER PRIMARY KEY, torneo_id INTEGER, equipo1_id INTEGER, equipo2_id INTEGER, fecha TEXT, goles_equipo1 INTEGER, goles_equipo2 INTEGER, estado TEXT, fase TEXT);
+                 CREATE TABLE equipo_torneo_nombre (id INTEGER PRIMARY KEY, torneo_id INTEGER, nombre TEXT);
+                 CREATE TABLE jugador_estadisticas (id INTEGER PRIMARY KEY, jugador_id INTEGER, torneo_id INTEGER, equipo_id INTEGER, goles INTEGER, asistencias INTEGER, tarjetas_amarillas INTEGER, tarjetas_rojas INTEGER, minutos_jugados INTEGER);
+                 CREATE TABLE backup_config (id INTEGER PRIMARY KEY, intervalo_horas INTEGER, proximo_backup TEXT, activo INTEGER);
+                 CREATE TABLE sync_config (clave TEXT PRIMARY KEY, valor TEXT);
+                 CREATE TABLE comparacion_historial (id INTEGER PRIMARY KEY, score_a REAL);
+                 INSERT INTO usuario VALUES (1, 'Hamer');
+                 INSERT INTO equipo VALUES (1, 'Xd2', 0, 1, 7, -1, '', 1);
+                 INSERT INTO jugador VALUES (25, 1, 'hamer', 10, 3, 1), (26, 1, 'Juani', 7, 2, 0);
+                 INSERT INTO torneo VALUES (1, 'Liga', 0, -1, 10, 0, 3), (2, 'Copa', 1, 1, 10, 1, 2), (3, 'Potrero', 1, 1, 10, 2, 5), (4, 'Mundial', 0, -1, 4, 3, 5);
+                 INSERT INTO equipo VALUES (2, 'Rival', 0, 1, 7, -1, '', 1);
+                 INSERT INTO partido_torneo VALUES (1, 3, 1, 2, '2026-02-01', 2, 1, 'Jugado', 'Fase de Grupos');
+                 INSERT INTO equipo_torneo_nombre VALUES (1, 4, 'Los Pibes'), (2, 4, 'xd2'), (3, 99, 'Huérfano');
+                 INSERT INTO jugador_estadisticas VALUES (1, 25, 3, 1, 2, 1, 1, 0, 90), (2, 25, 3, 1, 1, 0, 0, 0, 45), (3, 777, 3, 1, 9, 0, 0, 0, 0);
+                 INSERT INTO backup_config VALUES (1, 12, NULL, 1);
+                 INSERT INTO sync_config VALUES ('token', 'secreto');
+                 INSERT INTO equipo_torneo VALUES (2, 1);
+                 INSERT INTO temporada VALUES (2, '2026', 2026, '2026-01-01', '2026-12-31', 'Activa', '');
+                 INSERT INTO temporada_fase VALUES (4, 2, 'Pretemporada', '0', '2026-01-01', '2026-02-28', 'x'), (5, 2, 'Temporada Regular', '1', '2026-03-01', '2026-11-30', 'x'), (6, 2, 'Postemporada', '2', '2026-12-01', '2026-12-31', 'x');
+                 INSERT INTO torneo_temporada VALUES (1, 2, 2, 4, 1), (2, 2, 2, 5, 2);
+                 INSERT INTO presupuesto_mensual VALUES (1, '2026-03', 50000, 40000, 1, '2026-03-01', '2026-03-01');
+                 INSERT INTO quimica_jugador_estadistica (id, partido_id, jugador, goles, asistencias, comentario, companero_asistido, rating) VALUES
+                    (1, 10, 'Juani', 2, 0, '', '', 0), (2, 10, '', 5, 4, '', 'Lancellotti', 0), (3, 10, 'Juani', 1, 1, 'Nada mas', 'Kiwi', 8);
+                 INSERT INTO tienda VALUES (1, 'Sur', 3, NULL, 'Mitre 10', '', '', '', '', 1, 0, 1, 0, 0, 2, 1, 1, 4, 1, 'Buena', '2026-01-02 10:00:00');
+                 INSERT INTO media VALUES (1, 0, 4, NULL, NULL, NULL, NULL), (2, 10, 2, 'Gol', 'u', '', '2026-01-01');
+                 INSERT INTO amigo VALUES (1, 'Leo', '', 9, 8, 7, 8.6, '');
+                 INSERT INTO equipamiento_historial VALUES (1, 4, 'Nike', '', '', 1500.5, 3, 2, 0, '', 1);
+                 INSERT INTO notificacion VALUES (1, 'lesion', 'Ana', 1, '2026-01-01 10:00:00');
+                 INSERT INTO custom_menus VALUES (1, 'torneos', 0), (2, 'logros', 1);
+                 INSERT INTO comparacion_historial VALUES (1, 1.5);
+                 ALTER TABLE settings ADD COLUMN acento INTEGER DEFAULT 0;
+                 UPDATE settings SET acento = 3;",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn convierte_las_tablas_que_en_c_tienen_otra_forma() {
+        let dir = tempfile::tempdir().unwrap();
+        let ruta = dir.path().join("legacy.db");
+        crear_legacy_completa(&ruta);
+        let mut db = Database::open_in_memory().unwrap();
+        let resumen = importar(db.conn_mut(), &ruta).unwrap();
+        // Una fila por texto, con las columnas separadas por «|».
+        let filas = |sql: &str| -> Vec<String> {
+            let mut stmt = db.conn().prepare(sql).unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+
+        // C: 0 = ida y vuelta, 1 = solo ida. Aquí es al revés.
+        assert_eq!(
+            filas(
+                "SELECT nombre || '|' || tipo_torneo || '|' || cantidad_equipos || '|' || IFNULL(equipo_fijo_id, '-') FROM torneo ORDER BY id"
+            ),
+            ["Liga|1|0|-", "Copa|0|1|1", "Potrero|0|0|1", "Mundial|3|2|-"]
+        );
+        assert_eq!(
+            filas(
+                "SELECT torneo_id || '|' || equipo_id FROM equipo_torneo ORDER BY torneo_id, equipo_id"
+            ),
+            ["2|1", "4|1", "4|3"]
+        );
+        assert_eq!(
+            filas("SELECT nombre || '|' || activa FROM equipo WHERE id = 3"),
+            ["Los Pibes|0"]
+        );
+        assert_eq!(
+            filas(
+                "SELECT torneo_id || '|' || jugador_id || '|' || goles || '|' || asistencias || '|'
+                        || amarillas || '|' || rojas || '|' || minutos FROM torneo_jugador"
+            ),
+            ["3|25|3|1|1|0|135"]
+        );
+        assert_eq!(
+            filas("SELECT CAST(copia_horas AS TEXT) FROM settings"),
+            ["12"]
+        );
+        assert_eq!(
+            filas("SELECT temporada_id || '|' || torneo_id FROM torneo_temporada"),
+            ["2|2"]
+        );
+        assert_eq!(
+            filas("SELECT tipo FROM temporada_fase ORDER BY id"),
+            ["pretemporada", "regular", "postemporada"]
+        );
+        assert_eq!(
+            filas(
+                "SELECT presupuesto_total_centavos || '|' || limite_gasto_centavos FROM presupuesto_mensual"
+            ),
+            ["5000000|4000000"]
+        );
+        assert_eq!(
+            filas(
+                "SELECT tipo || '|' || productos || '|' || rango_precio || '|' || url || '|' || created_at FROM tienda"
+            ),
+            ["Online y física|Botines, Pelotas|Medio||2026-01-02 10:00:00"]
+        );
+        assert_eq!(
+            filas(
+                "SELECT direccion || '|' || mercadopago || '|' || rating || '|' || favorito FROM tienda"
+            ),
+            ["Mitre 10|1|4|1"]
+        );
+        assert_eq!(filas("SELECT notas FROM tienda"), ["Buena"]);
+        assert_eq!(
+            filas(
+                "SELECT tipo || '|' || titulo || '|' || IFNULL(partido_id, '-') || '|' || (fecha <> '') FROM media ORDER BY id"
+            ),
+            ["audio||-|1", "foto|Gol|10|1"]
+        );
+        assert_eq!(
+            filas(
+                "SELECT goles || '|' || asistencias || '|' || partidos || '|' || mejor_rendimiento FROM amigo"
+            ),
+            ["9|8|7|9"]
+        );
+        assert_eq!(
+            filas("SELECT precio_centavos || '|' || rating FROM equipamiento_historial"),
+            ["150050|1"]
+        );
+        assert_eq!(
+            filas("SELECT titulo || '|' || mensaje || '|' || leida FROM notificacion"),
+            ["Lesión|Ana|1"]
+        );
+        assert_eq!(
+            filas("SELECT menu_name FROM custom_menus WHERE enabled = 0"),
+            ["torneos"]
+        );
+        assert_eq!(filas("SELECT CAST(acento AS TEXT) FROM settings"), ["3"]);
+        assert_eq!(
+            filas("SELECT CAST(suspendido AS TEXT) FROM undo_control"),
+            ["0"]
+        );
+
+        // Química: el usuario con cada compañero, con totales; quien no está en
+        // ningún equipo entra en uno inactivo.
+        assert_eq!(
+            filas(
+                "SELECT j1.nombre || '|' || j2.nombre || '|' || e.activa || '|' || q.partidos || '|'
+                        || q.victorias || '|' || q.goles || '|' || q.asistencias || '|' || q.comentario
+                   FROM quimica_jugador_estadistica q JOIN jugador j1 ON j1.id = q.jugador1_id
+                   JOIN jugador j2 ON j2.id = q.jugador2_id JOIN equipo e ON e.id = j2.equipo_id
+                  ORDER BY q.id"
+            ),
+            [
+                "hamer|Juani|1|1|1|3|1|Nada mas · Asistió a Kiwi · Rating 8",
+                "hamer|Lancellotti|0|1|1|5|4|"
+            ]
+        );
+
+        let avisos = resumen.advertencias.join("\n");
+        for esperado in [
+            "Potrero",
+            "Lancellotti",
+            "comparacion_historial (1)",
+            "sesión",
+        ] {
+            assert!(avisos.contains(esperado), "falta {esperado}: {avisos}");
+        }
+        assert!(
+            !avisos.contains("secreto") && !avisos.contains("foráneas"),
+            "{avisos}"
+        );
+        assert!(
+            resumen
+                .tablas
+                .contains(&("quimica_jugador_estadistica".to_string(), 3))
+        );
+    }
+
+    #[test]
+    fn busca_las_imagenes_en_documentos_y_avisa_de_las_que_faltan() {
+        let dir = tempfile::tempdir().unwrap();
+        let origen = dir
+            .path()
+            .join("Documentos")
+            .join("MiFutbolC")
+            .join("Imagenes");
+        std::fs::create_dir_all(&origen).unwrap();
+        std::fs::write(origen.join("camiseta_1.jpg"), b"jpg").unwrap();
+        let datos = dir
+            .path()
+            .join("AppData")
+            .join("data")
+            .join("mifutbol_Ana.db");
+        let destino = dir
+            .path()
+            .join("Documentos")
+            .join("MiFutbolR")
+            .join("Imagenes");
+        assert_eq!(copiar_imagenes(&datos, &destino).unwrap(), 1);
+
+        let db = Database::open_in_memory().unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO camiseta (nombre, imagen_ruta) VALUES ('A', 'Imagenes/camiseta_1.jpg'), ('B', 'Imagenes/camiseta_2.jpg'), ('C', '');",
+            )
+            .unwrap();
+        assert_eq!(
+            imagenes_ausentes(db.conn(), &destino).unwrap(),
+            ["Imagenes/camiseta_2.jpg"]
+        );
     }
 }
