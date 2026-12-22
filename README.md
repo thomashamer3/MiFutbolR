@@ -57,8 +57,9 @@ Las capturas se generan desde la TUI real con
     cuenta; el del mismo día se reemplaza y quedan los últimos 7 días, como el
     historial de C), *comprobar actualizaciones* una vez por día (marca
     `update_check.stamp`; consulta `releases/latest` de GitHub en segundo plano y
-    solo avisa si hay una versión más nueva que `CARGO_PKG_VERSION`, con el
-    enlace: no descarga ni instala nada) y el aviso de *Modo Retro* si hoy hay
+    avisa si hay una versión más nueva que `CARGO_PKG_VERSION`; si la versión
+    publica instalador, pide confirmación antes de descargarlo, comprueba su
+    integridad y lo abre) y el aviso de *Modo Retro* si hoy hay
     partidos de la misma fecha en años anteriores (S abre Carrera → Modo retro).
 - **Análisis** (port de `analisis.c`): *Básico* compara los últimos 5 partidos con
   el promedio (goles, asistencias, rendimiento, cansancio, ánimo), rachas y mensaje
@@ -103,7 +104,9 @@ Las capturas se generan desde la TUI real con
   de exportar e importar de C — exportar todo (JSON + Markdown), XLSX (un libro
   OOXML con partidos, equipos, canchas, camisetas, lesiones y torneos), ODS, PDF,
   copia de la base, MiFutbolMobile, base legacy y partidos del móvil. Los atajos
-  `Ctrl+X/O/P/E/W/L/Y/A` de Ajustes siguen funcionando.
+  `Ctrl+X/O/P/E/W/L/Y/A` de Ajustes siguen funcionando. *Exportar un módulo* saca
+  por separado carrera, calendario, torneos, récords, rachas, etc. en CSV, JSON,
+  HTML y Markdown.
 - **Importar JSON / TXT / CSV / HTML** (port de `import.c`): lee
   `Importaciones/camisetas.<ext>`, `partidos.<ext>` y `lesiones.<ext>` en los
   formatos que escribe MiFutbolC (con la columna "Atajaste" y los textos
@@ -151,7 +154,10 @@ Las capturas se generan desde la TUI real con
   lista los generados, tabla `reporte_generado`).
 - **Carrera**: identidad, hitos, rachas, badges, timeline, Hall of Fame,
   perfil dinámico, modo retro y logros.
-- **Resumen Compartible**: Markdown/HTML/texto con vista previa y exportación.
+  También genera el *resumen narrativo* de un período; en el modo retro, `c`
+  compara partidos y `m` muestra los recuerdos del mes.
+- **Resumen Compartible**: Markdown/HTML/texto con vista previa y exportación; `a`
+  genera el resumen anual en TXT, HTML o PDF.
 - **Ajustes**: tema, idioma, modo, tamaño, visor, botín predeterminado, buscar
   actualizaciones al iniciar, backup, exportación, integridad y restauración en
   vivo. *Idioma* English traduce el menú principal, "Salir" y las etiquetas de
@@ -200,12 +206,13 @@ Las capturas se generan desde la TUI real con
   duplicar). `Ctrl+A` activa el marcador `Importaciones/.sync_partidos_auto`: al
   iniciar se importa ese archivo y se renombra a `partidos_importados_<fecha>.json`.
 - **Migración legacy**: importa una base de MiFutbolC convirtiendo fechas,
-  importes y códigos de cancha; ignora tablas vacías/no usadas como `amigo`.
+  importes y códigos de cancha, incluidos amigos, tiendas, multimedia, temporadas
+  y equipamiento; al terminar avisa de lo que no se copia.
   También copia a `Imagenes/` los archivos de las carpetas `Imagenes/` e
   `images/` de MiFutbolC (junto a la base o una carpeta arriba), sin tocar el
   origen y salteando los que ya existen con el mismo nombre.
-- **Torneos**: alta, equipos automáticos, fixture ida/vuelta, resultados y tabla de
-  posiciones. En el detalle, `f` finaliza el torneo (guarda la tabla final en el
+- **Torneos**: ligas, copas y grupos; equipos guardados o cargados solo por nombre
+  (`i`), estadísticas de jugadores (`p`), fixture, resultados y tabla de posiciones. En el detalle, `f` finaliza el torneo (guarda la tabla final en el
   historial de cada equipo y la fase pasa a *Finalizado*) y `x` abre el reporte
   del torneo (tabla, resultados e historial de los equipos; `x` lo exporta a TXT).
 - **Meta-análisis**: consistencia, outliers, contexto, impacto del cansancio/ánimo y eficiencia.
@@ -220,9 +227,10 @@ Las capturas se generan desde la TUI real con
   `c` compara al amigo elegido conmigo (goles, asistencias, partidos, mejor
   rendimiento, goles por partido y diferencias).
 - **Temporadas**: fases, torneos asociados, resumen del rango, fatiga y comparación.
-  En el detalle, `t` asocia los torneos creados después y `x` abre el resumen de
-  temporada (exportable a TXT).
-- **Comparador A/B**: camisetas y canchas lado a lado con 9 métricas y ganador por métrica.
+  En el detalle, `t` asocia los torneos creados después, `m` abre el resumen
+  mensual (un mes o todos) y `x` el resumen de temporada (ambos exportables a TXT).
+- **Comparador A/B**: camisetas (`1`), canchas (`2`), torneos (`3`), condiciones de
+  clima y día (`4`) o dos períodos de fechas (`5`), con el ganador de cada métrica.
 - **Estadísticas de canchas**: 10 reportes (más/menos usadas, rendimiento, goles/asistencias, tipo, superficie, techada, localidad y franja).
 - **Notificaciones** (`notificaciones.c`): además de lesiones, partido próximo,
   presupuesto, racha y logros, avisan de *cumpleaños* de jugadores (campo
@@ -301,8 +309,6 @@ genera logs + reporte en `target/analisis/`:
 .\scripts\analizar.ps1 -Completo    # pruebas release + audit/deny/bloat/expand
 ```
 
-Última ejecución: **17 pasos, 0 fallos**; 157 pruebas; `cargo audit` y
-`cargo deny` sin hallazgos.
 
 ## Datos
 
@@ -336,7 +342,7 @@ ui (ratatui) → app (pantallas/teclado/estado) → services (reglas) → db (SQ
 
 ## Calidad y rendimiento
 
-- **157 pruebas** verdes (nextest: 144 passed en ~2 s).
+- Pruebas unitarias y de integración con `cargo nextest run`.
 - `clippy --all-targets -- -D warnings` y `cargo fmt --check` limpios.
 - CI multiplataforma (Ubuntu, Windows, macOS): fmt, clippy, tests y release.
 - Benchmarks Criterion sobre 10.000 partidos: listado ≈ 215 µs, búsqueda
@@ -357,7 +363,6 @@ Salida: `dist/MiFutbolR-Setup-0.1.exe`. También se genera un ZIP portable en
 ## Estado
 
 M0–M12 completados y TUI mejorada. La base local fue migrada desde
-`mifutbol.db`; las tablas legacy vacías (como `amigo`) quedaron fuera por no
-ser utilizadas. Detalle de la checklist en
+`mifutbol.db`. Detalle de la checklist en
 [`docs/PLAN_IMPLEMENTACION.md`](docs/PLAN_IMPLEMENTACION.md) y evidencia en
 [`docs/ACEPTACION.md`](docs/ACEPTACION.md).

@@ -315,7 +315,13 @@ fn resumen_mensual_de_la_temporada_y_exportar_un_modulo() {
     press(&mut app, KeyCode::Char('m'));
     press_ctrl(&mut app, 's');
     let texto = app.reporte.texto();
-    assert!(texto.contains("Mayo 2024") && texto.contains("gastos"), "{:?} {} {:?}", app.modal, app.status, app.current_screen());
+    assert!(
+        texto.contains("Mayo 2024") && texto.contains("gastos"),
+        "{:?} {} {:?}",
+        app.modal,
+        app.status,
+        app.current_screen()
+    );
 
     let (mut app, _dir) = test_app();
     cargar_partidos(&app, &["2024-05-01 20:00:00".to_string()]);
