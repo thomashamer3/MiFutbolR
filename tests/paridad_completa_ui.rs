@@ -5,7 +5,6 @@ mod common;
 use common::*;
 use crossterm::event::KeyCode;
 use mifutbol_rs::app::{App, Modal, Module, Screen};
-use std::time::Duration;
 
 /// Cambia un campo del formulario abierto.
 fn poner(app: &mut App, clave: &str, valor: &str) {
@@ -74,6 +73,7 @@ fn ajustes_guarda_acento_y_copia_programada_y_repara_la_base() {
 #[test]
 fn una_version_nueva_con_instalador_pide_confirmacion() {
     use std::io::{BufRead, BufReader, Write};
+    use std::time::Duration;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let json = format!(
