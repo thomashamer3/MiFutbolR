@@ -123,6 +123,14 @@ const ATAJOS_MODULOS: &[(&str, &str)] = &[
     ),
     ("u (Camisetas)", "Gráfico de uso: partidos por camiseta"),
     (
+        "c / m (Modo retro)",
+        "Comparar los dos recuerdos más recientes / recuerdos del mes",
+    ),
+    (
+        "a (Resumen)",
+        "Resumen de un año: ver o guardar en TXT, HTML o PDF",
+    ),
+    (
         "i / p (Torneo)",
         "Elegir los equipos por nombre / sumar goles, asistencias, tarjetas y minutos a un jugador",
     ),

@@ -557,6 +557,10 @@ pub enum Eleccion {
     NuevaNotificacion,
     /// Bienestar → informe personal mensual en PDF.
     InformeBienestar,
+    /// Carrera → resumen narrativo.
+    Narrativo,
+    /// Resumen → resumen de un año.
+    ResumenAnual,
     /// Torneo → equipos inscritos, por nombre.
     EquiposTorneo(i64),
     /// Torneo → sumar estadísticas a un jugador.
@@ -2134,14 +2138,16 @@ impl App {
             | Screen::CarreraTimeline
             | Screen::CarreraHallOfFame
             | Screen::CarreraPerfil
-            | Screen::CarreraRetro
             | Screen::CarreraLogros => "↑↓: desplazar  Esc: volver",
+            Screen::CarreraRetro => {
+                "↑↓: desplazar  c: comparar los dos más recientes  m: recuerdos del mes  Esc: volver"
+            }
             Screen::CarreraIdentidadForm | Screen::CarreraHitoForm(_) => {
                 "Tab/↑↓: campo  Ctrl+S: guardar  Esc: cancelar"
             }
             Screen::CarreraHitos => "n: nuevo  e: editar  d: borrar  Esc: volver",
             Screen::ResumenPreview => {
-                "m: Markdown  h: HTML  t: texto  g: guardar  ↑↓: desplazar  r: regenerar  Esc: volver"
+                "m: Markdown  h: HTML  t: texto  g: guardar  a: resumen anual  ↑↓: desplazar  r: regenerar  Esc: volver"
             }
             Screen::AjustesForm => {
                 "Tab/↑↓: campo  Ctrl+S: guardar  Ctrl+B: backup  Ctrl+I: integridad  Ctrl+R: restaurar  Ctrl+G: backups  Ctrl+T: mantenimiento  Ctrl+K: reparar  Ctrl+D: exportar / importar  Ctrl+N: menús  Ctrl+U: actualizaciones  Ctrl+F: ver configuración  Ctrl+Q: restablecer  Esc: volver"

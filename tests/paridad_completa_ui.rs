@@ -186,3 +186,74 @@ fn copa_con_equipos_por_nombre_estadisticas_y_campeon() {
         app.reporte.texto()
     );
 }
+
+/// Carga una cancha, una camiseta y un partido por fecha.
+fn cargar_partidos(app: &App, fechas: &[String]) {
+    let conn = app.db.conn();
+    conn.execute_batch(
+        "INSERT INTO cancha (nombre) VALUES ('Sur'); INSERT INTO camiseta (nombre) VALUES ('Azul');",
+    )
+    .unwrap();
+    for fecha in fechas {
+        conn.execute(
+            "INSERT INTO partido (cancha_id, camiseta_id, fecha_hora, goles, resultado)
+             VALUES (1, 1, ?1, 2, 1)",
+            [fecha],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn resumen_narrativo_y_modo_retro() {
+    let (mut app, _dir) = test_app();
+    // Un día que existe todos los años: el test también corre un 29 de febrero.
+    let hoy = mifutbol_rs::domain::dates::ahora_fmt("%m-%d");
+    let anio: i64 = mifutbol_rs::domain::dates::ahora_fmt("%Y").parse().unwrap();
+    cargar_partidos(
+        &app,
+        &[1, 2].map(|n| format!("{}-{hoy} 20:00:00", anio - n)),
+    );
+    abrir_opcion(&mut app, Module::Carrera);
+    app.carrera_hub.select(Some(8));
+    press(&mut app, KeyCode::Enter);
+    press_ctrl(&mut app, 's');
+    assert_eq!(app.current_screen(), Screen::Reporte, "{:?}", app.modal);
+    assert!(app.reporte.texto().contains("disputaste 2 partidos"));
+
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Enter);
+    poner(&mut app, "accion", "1");
+    press_ctrl(&mut app, 's');
+    assert!(app.status.contains("borrado"), "{}", app.status);
+
+    app.carrera_hub.select(Some(6));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('c'));
+    assert!(app.reporte.texto().contains("Goles: 2 vs 2 (+0)"));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('m'));
+    assert!(app.reporte.texto().contains("hace 2 años"));
+}
+
+#[test]
+fn resumen_anual_en_pantalla_y_en_pdf() {
+    let (mut app, _dir) = test_app();
+    cargar_partidos(&app, &["2024-05-01 20:00:00".to_string()]);
+    abrir_opcion(&mut app, Module::Resumen);
+    press(&mut app, KeyCode::Char('a'));
+    poner(&mut app, "anio", "2023");
+    press_ctrl(&mut app, 's');
+    assert!(matches!(app.modal, Some(Modal::Error(_))), "año vacío");
+    press(&mut app, KeyCode::Enter);
+    poner(&mut app, "anio", "2024");
+    press_ctrl(&mut app, 's');
+    assert!(app.reporte.texto().contains("Partidos: 1"));
+    press(&mut app, KeyCode::Esc);
+
+    press(&mut app, KeyCode::Char('a'));
+    poner(&mut app, "anio", "2024");
+    poner(&mut app, "formato", "pdf");
+    press_ctrl(&mut app, 's');
+    assert!(app.status.contains("resumen_anual_2024"), "{}", app.status);
+}

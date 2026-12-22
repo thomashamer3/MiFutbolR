@@ -21,6 +21,8 @@ impl Eleccion {
             Self::GenerarReporte => "Estadísticas · reportes automáticos",
             Self::NuevaNotificacion => "Notificaciones · nueva",
             Self::InformeBienestar => "Bienestar · informe personal mensual (PDF)",
+            Self::Narrativo => "Carrera · resumen narrativo",
+            Self::ResumenAnual => "Resumen anual",
             Self::EquiposTorneo(_) => "Torneo · equipos",
             Self::JugadorTorneo(_) => "Torneo · estadísticas de jugadores",
         }
@@ -89,6 +91,8 @@ impl App {
             Eleccion::GenerarReporte => self.generar_reporte(&form),
             Eleccion::NuevaNotificacion => self.crear_notificacion(&form),
             Eleccion::InformeBienestar => self.informe_bienestar(&form),
+            Eleccion::Narrativo => self.elegir_narrativo(&form),
+            Eleccion::ResumenAnual => self.resumen_anual(&form),
             Eleccion::EquiposTorneo(id) => self.fijar_equipos_torneo(id, &form),
             Eleccion::JugadorTorneo(id) => self.sumar_jugador_torneo(id, &form),
         };

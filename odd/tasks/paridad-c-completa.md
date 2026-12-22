@@ -25,8 +25,8 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 - [x] T3 (S10) Ajustes. Ruta: inline. Riesgo: ítem 2 (ejecuta un instalador descargado; exige SHA-256 y confirmación). Prueba: lib 250 OK, `ajustes_ui` 9, `arranque_ui` 7, `paridad_completa_ui` 3.
 - [x] T4 (S7) Torneos. Ruta: inline. Riesgo: ninguno (tabla nueva; los torneos de liga conservan su comportamiento). Prueba: nextest de torneos, paridad y deshacer 25/25.
 - [x] T5 (S2) Importador. Ruta: inline. Riesgo: ítem 1 (datos importados). Prueba: nextest importación, perfiles y ajustes 46/46; copia de la base real, ver L5.
-- [ ] T6 (S3) Carrera. Ruta: inline.
-- [ ] T7 (S4) Resumen anual. Ruta: inline.
+- [x] T6 (S3) Carrera. Ruta: inline. Riesgo: ninguno. Prueba: nextest carrera y paridad 57/57 (junto con T7).
+- [x] T7 (S4) Resumen anual. Ruta: inline. Riesgo: ninguno. Prueba: la misma ejecución que T6.
 - [ ] T8 (S5) Comparador. Ruta: inline.
 - [ ] T9 (S6) Resumen mensual. Ruta: inline.
 - [ ] T10 (S9) Exportar por módulo. Ruta: inline.

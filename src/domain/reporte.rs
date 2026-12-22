@@ -2,6 +2,8 @@
 //! (diferencias de lesiones, simulación, comparaciones, tablas) se arman como
 //! líneas y se muestran con la misma pantalla `Screen::Reporte`.
 
+use crate::util::pdf::{Seccion, informe};
+
 /// Reporte listo para mostrar o exportar a TXT.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reporte {
@@ -72,6 +74,24 @@ impl Reporte {
             }
         }
         salida
+    }
+
+    /// PDF: las líneas previas a la primera sección van en la portada.
+    #[must_use]
+    pub fn pdf(&self) -> Vec<u8> {
+        let mut encabezado = Vec::new();
+        let mut secciones: Vec<Seccion> = Vec::new();
+        for linea in self.lineas.iter().filter(|linea| !linea.is_empty()) {
+            match (linea.strip_prefix("== "), secciones.last_mut()) {
+                (Some(titulo), _) => secciones.push(Seccion {
+                    titulo: titulo.to_string(),
+                    lineas: Vec::new(),
+                }),
+                (None, Some(seccion)) => seccion.lineas.push(linea.clone()),
+                (None, None) => encabezado.push(linea.clone()),
+            }
+        }
+        informe(&self.titulo, &encabezado, &secciones)
     }
 }
 

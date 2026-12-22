@@ -4,11 +4,13 @@ use rusqlite::Connection;
 use thiserror::Error;
 
 use crate::db::DbError;
-use crate::db::carrera_repo;
+use crate::db::carrera_repo::{self, PartidoRetro};
+use crate::domain::dates;
 use crate::domain::models::{
-    CarreraBadge, CarreraHall, CarreraIdentidad, CarreraPerfil, CarreraResumen, HitoRow,
-    TimelineEvento,
+    CarreraBadge, CarreraHall, CarreraIdentidad, CarreraPerfil, CarreraResumen, HitoRow, Resultado,
+    ResumenNarrativo, TimelineEvento,
 };
+use crate::domain::reporte::Reporte;
 use crate::domain::validation::{self, DomainError};
 
 /// Error de negocio.
@@ -23,6 +25,9 @@ pub enum ServiceError {
     /// Partido ya marcado como hito.
     #[error("Ese partido ya tiene un hito registrado")]
     HitoDuplicado,
+    /// No hay partidos para resumir.
+    #[error("Registra un partido antes de generar el resumen")]
+    SinPartidos,
 }
 
 /// Valida la ficha de identidad.
@@ -198,6 +203,133 @@ pub fn perfil(conn: &Connection) -> Result<CarreraPerfil, ServiceError> {
     Ok(carrera_repo::perfil(conn)?)
 }
 
+/// Redacta y guarda el resumen narrativo (`generar_resumen_narrativo_automatico` de C).
+pub fn generar_narrativo(conn: &Connection) -> Result<String, ServiceError> {
+    let (inicio, fin, hitos, lesiones) =
+        carrera_repo::periodo(conn)?.ok_or(ServiceError::SinPartidos)?;
+    let r = resumen(conn)?;
+    let perfil = perfil(conn)?;
+    let momento = if perfil.delta_rendimiento > 0.40 {
+        "ascendente"
+    } else if perfil.delta_rendimiento < -0.40 {
+        "descendente"
+    } else {
+        "estable"
+    };
+    let fecha = |texto: &str| {
+        dates::parse_datetime(texto)
+            .map_or_else(|| texto.to_string(), |f| dates::display_date(f.date()))
+    };
+    let texto = format!(
+        "Entre el {} y el {} disputaste {} partidos, con {} goles y {} asistencias. \
+         Tu perfil dinámico actual es «{}», con un rendimiento promedio de {:.2} y un momento \
+         {momento}. Acumulas {hitos} hitos personales registrados y {lesiones} lesiones \
+         históricas. Tu porcentaje de victorias es {:.1}%.",
+        fecha(&inicio),
+        fecha(&fin),
+        r.partidos,
+        r.goles,
+        r.asistencias,
+        perfil.etiqueta,
+        r.rendimiento_promedio,
+        100.0 * r.victorias as f64 / r.partidos as f64,
+    );
+    carrera_repo::insertar_narrativo(conn, &inicio, &fin, &perfil.etiqueta, &texto)?;
+    Ok(texto)
+}
+
+/// Resúmenes narrativos guardados.
+pub fn narrativos(conn: &Connection) -> Result<Vec<ResumenNarrativo>, ServiceError> {
+    Ok(carrera_repo::narrativos(conn)?)
+}
+
+/// Borra un resumen narrativo.
+pub fn eliminar_narrativo(conn: &Connection, id: i64) -> Result<(), ServiceError> {
+    Ok(carrera_repo::eliminar_narrativo(conn, id)?)
+}
+
+fn fecha_corta(texto: &str) -> String {
+    dates::parse_datetime(texto)
+        .map_or_else(|| texto.to_string(), |f| dates::display_date(f.date()))
+}
+
+fn o_na(texto: &str) -> &str {
+    if texto.is_empty() { "N/A" } else { texto }
+}
+
+fn resultado(partido: &PartidoRetro) -> &'static str {
+    Resultado::from_i64(partido.resultado).map_or("?", |r| r.label())
+}
+
+/// "Recuerdos del mes" del modo retro: los partidos de este mes en años
+/// anteriores. `hoy` es `AAAA-MM-DD`.
+pub fn retro_mes(conn: &Connection, hoy: &str) -> Result<Reporte, ServiceError> {
+    let mut r = Reporte::new("Modo retro · Recuerdos del mes");
+    for p in carrera_repo::partidos_retro(conn, hoy, false)? {
+        let anios = if p.hace == 1 { "año" } else { "años" };
+        r.seccion(&format!(
+            "{} (hace {} {anios})",
+            fecha_corta(&p.fecha_hora),
+            p.hace
+        ));
+        r.linea(format!(
+            "{} · Rival: {} · Cancha: {}",
+            resultado(&p),
+            o_na(&p.rival),
+            o_na(&p.cancha)
+        ));
+        r.linea(format!(
+            "Actuación: {} goles · {} asistencias · rendimiento {}/10",
+            p.goles, p.asistencias, p.rendimiento
+        ));
+        r.linea(format!("Camiseta: {}", o_na(&p.camiseta)));
+    }
+    if r.lineas.is_empty() {
+        r.linea("No hay partidos de este mes en años anteriores.");
+    }
+    Ok(r)
+}
+
+/// Compara los dos recuerdos más recientes de hoy; `None` si no hay dos.
+pub fn retro_comparar(conn: &Connection, hoy: &str) -> Result<Option<Reporte>, ServiceError> {
+    let partidos = carrera_repo::partidos_retro(conn, hoy, true)?;
+    let [a, b, ..] = &partidos[..] else {
+        return Ok(None);
+    };
+    let mut r = Reporte::new("Modo retro · Comparación de partidos");
+    for (letra, p) in [("A", a), ("B", b)] {
+        r.linea(format!(
+            "{letra}) Partido #{} - {} · Rival: {} · Cancha: {} · Camiseta: {}",
+            p.id,
+            fecha_corta(&p.fecha_hora),
+            o_na(&p.rival),
+            o_na(&p.cancha),
+            o_na(&p.camiseta)
+        ));
+    }
+    r.seccion("A frente a B");
+    r.linea(format!("Resultado: {} vs {}", resultado(a), resultado(b)));
+    for (nombre, va, vb) in [
+        ("Goles", a.goles, b.goles),
+        ("Asistencias", a.asistencias, b.asistencias),
+        ("Rendimiento", a.rendimiento, b.rendimiento),
+        ("Cansancio", a.cansancio, b.cansancio),
+        ("Estado de ánimo", a.animo, b.animo),
+    ] {
+        r.linea(format!("{nombre}: {va} vs {vb} ({:+})", vb - va));
+    }
+    if [a.marcador, b.marcador]
+        .iter()
+        .all(|(e, r)| *e >= 0 && *r >= 0)
+    {
+        r.linea(format!(
+            "Marcador: {}-{} vs {}-{}",
+            a.marcador.0, a.marcador.1, b.marcador.0, b.marcador.1
+        ));
+    }
+    Ok(Some(r))
+}
+
 /// Recuerdos del mismo día en años anteriores.
 pub fn retro(conn: &Connection) -> Result<Vec<crate::domain::models::HallPartido>, ServiceError> {
     Ok(carrera_repo::retro(conn)?)
@@ -319,5 +451,63 @@ mod tests {
 
         let perfil = perfil(db.conn()).unwrap();
         assert!(!perfil.etiqueta.is_empty());
+    }
+
+    #[test]
+    fn el_resumen_narrativo_se_guarda_con_los_datos_del_momento() {
+        let vacia = Database::open_in_memory().unwrap();
+        assert!(matches!(
+            generar_narrativo(vacia.conn()),
+            Err(ServiceError::SinPartidos)
+        ));
+        let (db, _) = preparar();
+        let texto = generar_narrativo(db.conn()).unwrap();
+        assert!(
+            texto.starts_with(
+                "Entre el 01/03/2026 y el 05/04/2026 disputaste 6 partidos, con 9 goles y 6 asist"
+            ),
+            "{texto}"
+        );
+        assert!(texto.contains("victorias es 83.3%"), "{texto}");
+        let guardados = narrativos(db.conn()).unwrap();
+        assert_eq!(guardados.len(), 1);
+        assert_eq!(guardados[0].resumen, texto);
+        eliminar_narrativo(db.conn(), guardados[0].id).unwrap();
+        assert!(narrativos(db.conn()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn el_modo_retro_compara_y_junta_los_recuerdos_del_mes() {
+        let (db, _) = preparar();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO partido (cancha_id, camiseta_id, fecha_hora, goles, resultado,
+                                      rendimiento_general, goles_equipo, goles_rival, rival_nombre)
+                 VALUES (1, 1, '2024-03-08 20:00:00', 4, 3, 5, 1, 2, 'Norte')",
+            )
+            .unwrap();
+        let mes = retro_mes(db.conn(), "2027-03-08").unwrap().texto();
+        assert!(mes.contains("08/03/2024 (hace 3 años)"), "{mes}");
+        assert!(mes.contains("01/03/2026 (hace 1 año)"), "{mes}");
+        assert!(!mes.contains("05/04/2026"), "{mes}");
+        assert!(
+            retro_mes(db.conn(), "2024-03-08")
+                .unwrap()
+                .texto()
+                .contains("No hay partidos")
+        );
+
+        let comparacion = retro_comparar(db.conn(), "2027-03-08")
+            .unwrap()
+            .unwrap()
+            .texto();
+        assert!(
+            comparacion.contains("Resultado: Victoria vs Derrota"),
+            "{comparacion}"
+        );
+        assert!(comparacion.contains("Goles: 1 vs 4 (+3)"), "{comparacion}");
+        // El primero no tiene marcador cargado.
+        assert!(!comparacion.contains("Marcador"), "{comparacion}");
+        assert!(retro_comparar(db.conn(), "2027-03-01").unwrap().is_none());
     }
 }

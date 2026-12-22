@@ -218,7 +218,8 @@ impl Metrica {
     }
 }
 
-const MESES: [&str; 12] = [
+/// Nombres de los meses.
+pub const MESES: [&str; 12] = [
     "Enero",
     "Febrero",
     "Marzo",

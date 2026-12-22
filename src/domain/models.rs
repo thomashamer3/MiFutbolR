@@ -1993,6 +1993,23 @@ pub struct HallPartido {
     pub rendimiento: i64,
 }
 
+/// Resumen narrativo guardado (`carrera_resumen_narrativo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumenNarrativo {
+    /// Identificador.
+    pub id: i64,
+    /// Fecha en que se generó.
+    pub fecha: String,
+    /// Primer partido del período.
+    pub inicio: String,
+    /// Último partido del período.
+    pub fin: String,
+    /// Perfil dinámico de ese momento.
+    pub perfil: String,
+    /// Texto.
+    pub resumen: String,
+}
+
 /// Hall of Fame personal (§16.5).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CarreraHall {

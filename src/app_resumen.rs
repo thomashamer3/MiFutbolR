@@ -3,8 +3,10 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::{App, Modal};
+use crate::app::{App, Eleccion, Field, FieldKind, Form, Modal};
+use crate::domain::reporte::Reporte;
 use crate::domain::resumen::ResumenFormato;
+use crate::services::resumen_anual_service::{self, Formato};
 use crate::services::resumen_service;
 
 impl App {
@@ -55,6 +57,57 @@ impl App {
         Ok(())
     }
 
+    /// Resumen → `a`: elegir el año y cómo verlo o guardarlo.
+    fn abrir_resumen_anual(&mut self) {
+        let formatos = [
+            ("ver", "Ver en pantalla"),
+            ("txt", "Guardar en TXT"),
+            ("html", "Guardar en HTML"),
+            ("pdf", "Guardar en PDF"),
+        ]
+        .iter()
+        .map(|(v, e)| ((*v).to_string(), (*e).to_string()))
+        .collect();
+        let campos = vec![
+            Field {
+                key: "anio",
+                label: "Año".to_string(),
+                value: crate::domain::dates::ahora_fmt("%Y"),
+                kind: FieldKind::Int {
+                    min: 1900,
+                    max: 2100,
+                },
+                required: true,
+                help: None,
+            },
+            Field::select("formato", "Formato", "ver", formatos),
+        ];
+        self.abrir_eleccion(Eleccion::ResumenAnual, campos);
+    }
+
+    /// Muestra o guarda el resumen anual elegido.
+    pub(crate) fn resumen_anual(&mut self, form: &Form) -> Result<Option<Reporte>, String> {
+        let anio = form
+            .value("anio")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        let formato = match form.value("formato") {
+            Some("txt") => Formato::Txt,
+            Some("html") => Formato::Html,
+            Some("pdf") => Formato::Pdf,
+            _ => {
+                return resumen_anual_service::generar(self.db.conn(), anio)
+                    .map_err(|e| e.to_string())?
+                    .map(Some)
+                    .ok_or_else(|| format!("No hay partidos en {anio}"));
+            }
+        };
+        let ruta =
+            resumen_anual_service::exportar(self.db.conn(), anio, formato, &self.paths.export_dir)?;
+        self.status = format!("Resumen anual guardado en {}", ruta.display());
+        Ok(None)
+    }
+
     /// Teclas de la vista previa.
     pub(crate) fn handle_resumen_key(&mut self, key: KeyEvent) -> Result<bool> {
         match key.code {
@@ -76,6 +129,7 @@ impl App {
             KeyCode::Char('h') => self.cambiar_formato(ResumenFormato::Html)?,
             KeyCode::Char('t') => self.cambiar_formato(ResumenFormato::Texto)?,
             KeyCode::Char('g') => self.guardar_resumen()?,
+            KeyCode::Char('a') => self.abrir_resumen_anual(),
             KeyCode::Char('r') => {
                 self.regenerar_resumen()?;
                 self.status = "Resumen regenerado".to_string();

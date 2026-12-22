@@ -6,7 +6,7 @@ use super::error::DbError;
 use crate::domain::dates;
 use crate::domain::models::{
     CarreraHall, CarreraIdentidad, CarreraPerfil, CarreraResumen, HallPartido, HitoRow,
-    TimelineEvento,
+    ResumenNarrativo, TimelineEvento,
 };
 
 /// Carga la identidad (o valores por defecto).
@@ -509,4 +509,137 @@ fn map_hito(row: &rusqlite::Row<'_>) -> rusqlite::Result<HitoRow> {
         tipo_hito: row.get(4)?,
         nota: row.get(5)?,
     })
+}
+
+/// Primer y último partido, hitos y lesiones registradas; `None` sin partidos.
+pub fn periodo(conn: &Connection) -> Result<Option<(String, String, i64, i64)>, DbError> {
+    let fila: (Option<String>, Option<String>, i64, i64) = conn.query_row(
+        "SELECT MIN(fecha_hora), MAX(fecha_hora),
+                (SELECT COUNT(*) FROM carrera_partido_hito), (SELECT COUNT(*) FROM lesion)
+           FROM partido",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    Ok(match fila {
+        (Some(inicio), Some(fin), hitos, lesiones) => Some((inicio, fin, hitos, lesiones)),
+        _ => None,
+    })
+}
+
+/// Guarda un resumen narrativo con la fecha de hoy.
+pub fn insertar_narrativo(
+    conn: &Connection,
+    inicio: &str,
+    fin: &str,
+    perfil: &str,
+    resumen: &str,
+) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO carrera_resumen_narrativo
+            (fecha, periodo_inicio, periodo_fin, perfil_dinamico, resumen)
+         VALUES (date('now', 'localtime'), ?1, ?2, ?3, ?4)",
+        params![inicio, fin, perfil, resumen],
+    )?;
+    Ok(())
+}
+
+/// Resúmenes narrativos guardados, del más nuevo al más viejo.
+pub fn narrativos(conn: &Connection) -> Result<Vec<ResumenNarrativo>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, fecha, periodo_inicio, periodo_fin, perfil_dinamico, resumen
+           FROM carrera_resumen_narrativo ORDER BY id DESC",
+    )?;
+    let filas = stmt
+        .query_map([], |row| {
+            Ok(ResumenNarrativo {
+                id: row.get(0)?,
+                fecha: row.get(1)?,
+                inicio: row.get(2)?,
+                fin: row.get(3)?,
+                perfil: row.get(4)?,
+                resumen: row.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(filas)
+}
+
+/// Borra un resumen narrativo.
+pub fn eliminar_narrativo(conn: &Connection, id: i64) -> Result<(), DbError> {
+    conn.execute(
+        "DELETE FROM carrera_resumen_narrativo WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Partido de un año anterior, para el modo retro.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartidoRetro {
+    /// Identificador.
+    pub id: i64,
+    /// Fecha y hora ISO.
+    pub fecha_hora: String,
+    /// Rival.
+    pub rival: String,
+    /// Cancha.
+    pub cancha: String,
+    /// Camiseta.
+    pub camiseta: String,
+    /// Código de `Resultado`.
+    pub resultado: i64,
+    /// Goles propios.
+    pub goles: i64,
+    /// Asistencias propias.
+    pub asistencias: i64,
+    /// Rendimiento.
+    pub rendimiento: i64,
+    /// Cansancio.
+    pub cansancio: i64,
+    /// Estado de ánimo.
+    pub animo: i64,
+    /// Marcador `(equipo, rival)`; negativo si no se cargó.
+    pub marcador: (i64, i64),
+    /// Años que pasaron.
+    pub hace: i64,
+}
+
+/// Partidos de años anteriores del mes de `hoy` (`AAAA-MM-DD`), o solo de ese
+/// día, del año más reciente al más viejo.
+pub fn partidos_retro(
+    conn: &Connection,
+    hoy: &str,
+    solo_el_dia: bool,
+) -> Result<Vec<PartidoRetro>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.fecha_hora, TRIM(p.rival_nombre), ca.nombre, c.nombre, p.resultado,
+                p.goles, p.asistencias, p.rendimiento_general, p.cansancio, p.estado_animo,
+                p.goles_equipo, p.goles_rival,
+                CAST(substr(?1, 1, 4) AS INTEGER) - CAST(substr(p.fecha_hora, 1, 4) AS INTEGER)
+           FROM partido p
+           JOIN cancha ca ON ca.id = p.cancha_id
+           JOIN camiseta c ON c.id = p.camiseta_id
+          WHERE substr(p.fecha_hora, 6, 2) = substr(?1, 6, 2)
+            AND substr(p.fecha_hora, 1, 4) < substr(?1, 1, 4)
+            AND (?2 = 0 OR substr(p.fecha_hora, 9, 2) = substr(?1, 9, 2))
+          ORDER BY substr(p.fecha_hora, 1, 4) DESC, p.fecha_hora, p.id",
+    )?;
+    let filas = stmt.query_map(params![hoy, solo_el_dia], |row| {
+        Ok(PartidoRetro {
+            id: row.get(0)?,
+            fecha_hora: row.get(1)?,
+            rival: row.get(2)?,
+            cancha: row.get(3)?,
+            camiseta: row.get(4)?,
+            resultado: row.get(5)?,
+            goles: row.get(6)?,
+            asistencias: row.get(7)?,
+            rendimiento: row.get(8)?,
+            cansancio: row.get(9)?,
+            animo: row.get(10)?,
+            marcador: (row.get(11)?, row.get(12)?),
+            hace: row.get(13)?,
+        })
+    })?;
+    Ok(filas.collect::<Result<Vec<_>, _>>()?)
 }

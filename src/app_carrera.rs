@@ -3,10 +3,13 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::{App, ConfirmAction, Field, FieldKind, Form, Modal, Screen, mover_seleccion};
+use crate::app::{
+    App, ConfirmAction, Eleccion, Field, FieldKind, Form, Modal, Screen, mover_seleccion,
+};
 use crate::db::helpers::Page;
 use crate::domain::dates;
 use crate::domain::models::{CarreraIdentidad, FormMode, PartidoFilter};
+use crate::domain::reporte::Reporte;
 use crate::domain::validation::DomainError;
 use crate::services::carrera_service;
 use crate::services::partido_service;
@@ -27,6 +30,10 @@ pub const CARRERA_SECCIONES: &[(&str, &str)] = &[
         "Partidos de la misma fecha en años anteriores.",
     ),
     ("Logros", "Badges calculados de la carrera."),
+    (
+        "Resumen narrativo",
+        "Tu carrera contada en un párrafo: generar, ver o borrar.",
+    ),
 ];
 
 impl App {
@@ -74,7 +81,8 @@ impl App {
                     4 => self.push_screen(Screen::CarreraHallOfFame),
                     5 => self.push_screen(Screen::CarreraPerfil),
                     6 => self.push_screen(Screen::CarreraRetro),
-                    _ => self.push_screen(Screen::CarreraLogros),
+                    7 => self.push_screen(Screen::CarreraLogros),
+                    _ => self.abrir_narrativo()?,
                 }
             }
             KeyCode::Char('r') => {
@@ -103,9 +111,62 @@ impl App {
             }
             KeyCode::Home => self.carrera_scroll = 0,
             KeyCode::End => self.carrera_scroll = u16::MAX,
+            KeyCode::Char('c') if self.current_screen() == Screen::CarreraRetro => {
+                let hoy = dates::ahora_fmt("%Y-%m-%d");
+                match carrera_service::retro_comparar(self.db.conn(), &hoy)? {
+                    Some(reporte) => self.abrir_reporte(reporte),
+                    None => {
+                        self.status = "Hacen falta dos recuerdos de hoy para comparar".to_string();
+                    }
+                }
+            }
+            KeyCode::Char('m') if self.current_screen() == Screen::CarreraRetro => {
+                let hoy = dates::ahora_fmt("%Y-%m-%d");
+                let reporte = carrera_service::retro_mes(self.db.conn(), &hoy)?;
+                self.abrir_reporte(reporte);
+            }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Carrera → Resumen narrativo: generar, ver los guardados o borrar uno.
+    fn abrir_narrativo(&mut self) -> Result<()> {
+        let mut acciones = vec![
+            ("generar".to_string(), "Generar uno nuevo".to_string()),
+            ("ver".to_string(), "Ver los guardados".to_string()),
+        ];
+        for n in carrera_service::narrativos(self.db.conn())? {
+            acciones.push((
+                n.id.to_string(),
+                format!("Borrar el #{} del {} ({})", n.id, n.fecha, n.perfil),
+            ));
+        }
+        let campos = vec![Field::select("accion", "Acción", "generar", acciones)];
+        self.abrir_eleccion(Eleccion::Narrativo, campos);
+        Ok(())
+    }
+
+    /// Ejecuta la acción elegida sobre los resúmenes narrativos.
+    pub(crate) fn elegir_narrativo(&mut self, form: &Form) -> Result<Option<Reporte>, String> {
+        let conn = self.db.conn();
+        let accion = form.value("accion").unwrap_or("");
+        if accion == "generar" {
+            carrera_service::generar_narrativo(conn).map_err(|e| e.to_string())?;
+        } else if let Ok(id) = accion.parse() {
+            carrera_service::eliminar_narrativo(conn, id).map_err(|e| e.to_string())?;
+            self.status = "Resumen narrativo borrado".to_string();
+            return Ok(None);
+        }
+        let mut reporte = Reporte::new("Resumen narrativo de tu carrera");
+        for n in carrera_service::narrativos(conn).map_err(|e| e.to_string())? {
+            reporte.seccion(&format!("#{} · {} · {}", n.id, n.fecha, n.perfil));
+            reporte.linea(n.resumen);
+        }
+        if reporte.lineas.is_empty() {
+            reporte.linea("Todavía no hay resúmenes: elige «Generar uno nuevo».");
+        }
+        Ok(Some(reporte))
     }
 
     /// Teclas del listado de hitos.

@@ -220,3 +220,72 @@ fn top_texto(conn: &Connection, sql: &str) -> Result<Option<String>, DbError> {
         .optional()?;
     Ok(valor)
 }
+
+/// Partido con lo que usa el resumen anual.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartidoAnual {
+    /// Mes, 1 a 12.
+    pub mes: i64,
+    /// Fecha y hora ISO.
+    pub fecha_hora: String,
+    /// Rival.
+    pub rival: String,
+    /// Cancha.
+    pub cancha: String,
+    /// Camiseta.
+    pub camiseta: String,
+    /// Goles propios.
+    pub goles: i64,
+    /// Asistencias propias.
+    pub asistencias: i64,
+    /// 0 sin resultado, 1 victoria, 2 empate, 3 derrota.
+    pub resultado: i64,
+    /// Rendimiento, 0 si no se cargó.
+    pub rendimiento: i64,
+    /// Goles del equipo, negativo si no se cargó.
+    pub goles_equipo: i64,
+    /// Goles del rival, negativo si no se cargó.
+    pub goles_rival: i64,
+}
+
+/// Partidos de un año en orden cronológico.
+pub fn partidos_del_anio(conn: &Connection, anio: i64) -> Result<Vec<PartidoAnual>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT CAST(substr(p.fecha_hora, 6, 2) AS INTEGER), p.fecha_hora, p.rival_nombre,
+                ca.nombre, c.nombre, p.goles, p.asistencias, p.resultado,
+                p.rendimiento_general, p.goles_equipo, p.goles_rival
+           FROM partido p
+           JOIN cancha ca ON ca.id = p.cancha_id
+           JOIN camiseta c ON c.id = p.camiseta_id
+          WHERE CAST(substr(p.fecha_hora, 1, 4) AS INTEGER) = ?1
+          ORDER BY p.fecha_hora, p.id",
+    )?;
+    let filas = stmt
+        .query_map([anio], |row| {
+            Ok(PartidoAnual {
+                mes: row.get(0)?,
+                fecha_hora: row.get(1)?,
+                rival: row.get(2)?,
+                cancha: row.get(3)?,
+                camiseta: row.get(4)?,
+                goles: row.get(5)?,
+                asistencias: row.get(6)?,
+                resultado: row.get(7)?,
+                rendimiento: row.get(8)?,
+                goles_equipo: row.get(9)?,
+                goles_rival: row.get(10)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(filas)
+}
+
+/// Lesiones de un año: `(total, siguen activas)`.
+pub fn lesiones_del_anio(conn: &Connection, anio: i64) -> Result<(i64, i64), DbError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(estado = 'ACTIVA'), 0) FROM lesion
+          WHERE CAST(substr(fecha, 1, 4) AS INTEGER) = ?1",
+        [anio],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
+}
