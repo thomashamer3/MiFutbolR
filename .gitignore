@@ -9,6 +9,7 @@ docs/IMPLEMENTACION_32.md
 
 # Worktrees y estado local de agentes
 .claude/
+.atl/
 
 # Datos personales: bases SQLite, backups y logs viven fuera del repo
 # (%LOCALAPPDATA%\MiFutbolR\data y Documentos\MiFutbolR).

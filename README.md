@@ -366,3 +366,11 @@ M0–M12 completados y TUI mejorada. La base local fue migrada desde
 `mifutbol.db`. Detalle de la checklist en
 [`docs/PLAN_IMPLEMENTACION.md`](docs/PLAN_IMPLEMENTACION.md) y evidencia en
 [`docs/ACEPTACION.md`](docs/ACEPTACION.md).
+
+## Licencia
+
+Copyright (C) 2026 Thomas Hamer.
+
+Este proyecto se distribuye bajo la **GNU General Public License v3.0** (ver
+[LICENSE](LICENSE)): se puede usar, estudiar, modificar y redistribuir, y las
+versiones modificadas que se publiquen deben conservar la misma licencia.
