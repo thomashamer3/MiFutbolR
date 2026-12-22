@@ -30,7 +30,7 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 - [x] T8 (S5) Comparador. Ruta: inline. Riesgo: ninguno. Prueba: nextest 38/38 junto con T9 y T10.
 - [x] T9 (S6) Resumen mensual. Ruta: inline. Riesgo: ninguno. Corrige además el listado de temporadas con descripción nula.
 - [x] T10 (S9) Exportar por módulo. Ruta: inline. Riesgo: ninguno.
-- [ ] T11 (S1-S10) README y cierre. Ruta: inline.
+- [x] T11 (S1-S10) README y cierre. Ruta: inline. Prueba: nextest 423/423, clippy y fmt limpios, verificación independiente con sus dos bloqueadores resueltos.
 
 ## Log
 
@@ -41,3 +41,4 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 - L5 (2026-12-22, evidencia T5): importada una copia temporal de `mifutbol_Hamer.db` (ya borrada). Importes idénticos en centavos, `foreign_key_check` vacío, `integrity_check` ok, original sin cambios (mismo SHA-256). No se copian: sesión de sincronización, `comparacion_historial` (MiFutbolC la crea y no la usa) y los datos calculados.
 - L6 (2026-12-22) Verificación independiente sobre `f3fb823`: S1 y S3-S10 cumplidos; dos bloqueadores, corregidos con prueba de regresión: B1, importar fallaba si el destino ya tenía tiendas, amigos o notificaciones propias (ahora se agregan con id nuevo; los choques que no se pueden resolver avisan "ya tiene datos"); B2, un PBKDF2 truncado desbordaba la pila al iniciar sesión.
 - L7 Límite conocido: deshacer el borrado de un jugador no recupera sus estadísticas de torneo (como ya pasaba con la inscripción de un equipo en torneos).
+- L8 (2026-12-22) Segundo control sobre `7acda87`: B1 y B2 resueltos, sin regresiones. Pendiente del usuario: revisión nativa y mejoras visuales (S11).
