@@ -109,18 +109,20 @@ impl App {
                     if bienestar_service::es_imagen(&ruta) {
                         self.abrir_imagen(&ruta);
                     } else {
-                        self.status =
-                            match bienestar_service::comando_abrir(self.paths.adjuntos_dir(), &ruta) {
-                                Ok(_) if !self.abrir_con_sistema => format!(
-                                    "Archivo: {}",
-                                    self.paths.adjuntos_dir().join(&ruta).display()
-                                ),
-                                Ok(mut comando) => match comando.spawn() {
-                                    Ok(_) => format!("Abriendo {ruta} con la app del sistema"),
-                                    Err(error) => format!("No se pudo abrir {ruta}: {error}"),
-                                },
-                                Err(error) => error.to_string(),
-                            };
+                        self.status = match bienestar_service::comando_abrir(
+                            self.paths.adjuntos_dir(),
+                            &ruta,
+                        ) {
+                            Ok(_) if !self.abrir_con_sistema => format!(
+                                "Archivo: {}",
+                                self.paths.adjuntos_dir().join(&ruta).display()
+                            ),
+                            Ok(mut comando) => match comando.spawn() {
+                                Ok(_) => format!("Abriendo {ruta} con la app del sistema"),
+                                Err(error) => format!("No se pudo abrir {ruta}: {error}"),
+                            },
+                            Err(error) => error.to_string(),
+                        };
                     }
                 }
             }

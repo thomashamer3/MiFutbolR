@@ -577,7 +577,9 @@ mod tests {
 
         let tarjeta: i64 = db
             .conn()
-            .query_row("SELECT tarjeta FROM partido WHERE id = 10", [], |row| row.get(0))
+            .query_row("SELECT tarjeta FROM partido WHERE id = 10", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(tarjeta, 1, "tarjeta 0 de MiFutbolC es 'sin tarjeta'");
 
