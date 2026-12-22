@@ -7,12 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::{detail, form};
 
 /// Listado de botines con vista previa lateral.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let title = format!(
         " Botines · {} · {} ",
         app.botin_filter.estado.label(),
@@ -129,7 +129,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Detalle de un botín.
 pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, id: i64) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(botin) = &app.botin_detail else {
         frame.render_widget(
             Paragraph::new(format!("Cargando botín {id}…"))

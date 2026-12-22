@@ -7,11 +7,11 @@ use ratatui::layout::Rect;
 
 use crate::app::App;
 use crate::ui::images;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 
 /// Dibuja la imagen abierta.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(ruta) = app.imagen_abierta.clone() else {
         return;
     };

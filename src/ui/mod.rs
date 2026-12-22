@@ -16,7 +16,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Tabs, Wrap};
 use crate::app::{APP_NAME, App, Modal, Screen};
 use crate::domain::models::FormMode;
 use crate::util::text::truncate_width;
-use theme::{Palette, palette};
+use theme::{Palette, paleta};
 
 /// Tamaño mínimo de terminal para dibujar la interfaz.
 pub const MIN_ANCHO: u16 = 40;
@@ -25,7 +25,7 @@ pub const MIN_ALTO: u16 = 12;
 
 /// Dibuja el frame completo.
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let area = frame.area();
 
     // Fondo uniforme del tema.

@@ -7,12 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Bar, BarChart, Paragraph, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::form;
 
 /// Dibuja `app.reporte`.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let reporte = &app.reporte;
     let alto_grafico = if !reporte.barras.is_empty() && area.height >= 20 {
         12

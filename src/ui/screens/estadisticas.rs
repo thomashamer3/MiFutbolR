@@ -12,12 +12,12 @@ use crate::app::App;
 use crate::domain::models::{
     EstadisticaKind, Estadisticas, GolesStats, PeriodoStats, PromedioGrupo,
 };
-use crate::ui::theme::{Palette, palette};
+use crate::ui::theme::{Palette, paleta};
 use crate::ui::widgets::{detail, scroll};
 
 /// Hub con las categorías.
 pub fn draw_hub(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let items: Vec<ListItem> = EstadisticaKind::ALL
         .iter()
         .map(|kind| {
@@ -111,7 +111,7 @@ pub fn draw_hub(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Detalle de una categoría.
 pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, kind: EstadisticaKind) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(estadisticas) = app.estadisticas() else {
         frame.render_widget(
             Paragraph::new("Sin datos suficientes; registra partidos para ver estadísticas.")

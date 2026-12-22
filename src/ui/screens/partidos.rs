@@ -7,12 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Tabs, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::{Palette, palette};
+use crate::ui::theme::{Palette, paleta};
 use crate::ui::widgets::{detail, form};
 
 /// Listado paginado con resumen y vista previa lateral.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let page_size = app.partido_page_size.max(1);
     let max_page = ((app.partido_total + page_size - 1) / page_size).max(1);
     let title = format!(
@@ -209,7 +209,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Detalle del partido.
 pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, id: i64) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(partido) = &app.partido_detail else {
         frame.render_widget(
             Paragraph::new(format!("Cargando partido {id}…"))
@@ -431,7 +431,7 @@ pub fn draw_form(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Asistente por pasos de creación (§12.4).
 pub fn draw_wizard(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(form) = &app.form else {
         return;
     };

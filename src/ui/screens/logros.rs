@@ -7,11 +7,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table, Tabs, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 
 /// Dibuja el catálogo.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let [tabs_area, lista_area, pie_area] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(4),

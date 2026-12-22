@@ -8,7 +8,7 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table};
 use tui_big_text::{BigText, PixelSize};
 
 use crate::app::App;
-use crate::ui::theme::{Palette, palette};
+use crate::ui::theme::{Palette, paleta};
 use crate::ui::widgets::form;
 
 /// Ancho en celdas de "MiFutbolR" (9 letras de 8 columnas a tamaño completo).
@@ -16,7 +16,7 @@ const LETRAS: u16 = 9;
 
 /// Dibuja la portada; si hay un formulario de cuenta abierto, lo muestra en la tarjeta.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let (pixel, alto_titulo) = tamano_titulo(area);
     let con_cancha = area.height >= 22;
     let alto_tarjeta = match &app.form {

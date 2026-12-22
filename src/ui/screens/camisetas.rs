@@ -8,12 +8,12 @@ use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Wrap};
 
 use crate::app::App;
 use crate::domain::models::Camiseta;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::{detail, form};
 
 /// Listado con agregados y vista previa lateral.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let title = format!(
         " Camisetas · {} · {} ",
         app.camiseta_filter.estado.label(),
@@ -187,7 +187,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Detalle de una camiseta con estadísticas derivadas.
 pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(camiseta) = &app.camiseta_detail else {
         let paragraph = Paragraph::new(format!("Cargando camiseta {id}…"))
             .block(

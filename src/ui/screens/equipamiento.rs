@@ -7,12 +7,12 @@ use ratatui::widgets::{Cell, Paragraph, Row, Wrap};
 
 use crate::app::App;
 use crate::domain::equipamiento::{ESTADOS, TIPOS, etiqueta};
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::form;
 
 /// Listado.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     if app.equipamiento.is_empty() {
         frame.render_widget(
             Paragraph::new("Todavía no hay equipamiento. Presioná n para registrar un ítem.")

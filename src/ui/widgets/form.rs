@@ -10,12 +10,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph, Wrap};
 
 use crate::app::{App, Field, FieldKind, Form};
-use crate::ui::theme::{Palette, palette};
+use crate::ui::theme::{Palette, paleta};
 use crate::ui::widgets::scroll;
 
 /// Dibuja el formulario activo con scroll automático hacia el campo enfocado.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, form: &Form) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(colors.accent))
@@ -180,6 +180,6 @@ fn kind_icon(kind: &FieldKind) -> &'static str {
 /// Color de acento del formulario (expuesto para tests de contraste).
 #[must_use]
 pub fn accent(app: &App) -> ratatui::style::Color {
-    let Palette { accent, .. } = palette(app.settings.theme);
+    let Palette { accent, .. } = paleta(&app.settings);
     accent
 }

@@ -7,12 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::form;
 
 /// Listado.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     if app.temporadas.is_empty() {
         frame.render_widget(
             Paragraph::new("Todavía no hay temporadas.\n\nPresioná n para crear una; se generan sus fases y se asocian los torneos existentes.")
@@ -63,7 +63,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Detalle desplazable.
 pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(ficha) = &app.temporada_detail else {
         frame.render_widget(
             Paragraph::new("Cargando temporada…").style(Style::default().fg(colors.muted)),

@@ -1462,7 +1462,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         // Base v1: esquema hasta 020 con datos y una lápida.
-        let v1 = super::super::MIGRATIONS.len() - 1;
+        let v1 = 20;
         for sql in &super::super::MIGRATIONS[..v1] {
             conn.execute_batch(sql).unwrap();
         }

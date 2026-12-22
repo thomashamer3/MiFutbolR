@@ -9,11 +9,11 @@ use ratatui::widgets::{Block, BorderType, Cell, List, ListItem, Paragraph, Row, 
 use crate::app::App;
 use crate::app_comparador::ANALISIS_SECCIONES;
 use crate::domain::comparador::{Comparacion, Lado, OpcionComparador};
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 
 /// Dibuja el hub Análisis.
 pub fn draw_analisis(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let items: Vec<ListItem> = ANALISIS_SECCIONES
         .iter()
         .map(|(titulo, descripcion)| {
@@ -45,7 +45,7 @@ pub fn draw_analisis(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Dibuja el comparador.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let [cabecera, cuerpo] =
         Layout::vertical([Constraint::Length(2), Constraint::Min(6)]).areas(area);
     frame.render_widget(

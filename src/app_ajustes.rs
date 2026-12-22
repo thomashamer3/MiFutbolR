@@ -6,9 +6,9 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::app::{
-    APP_NAME, App, ConfirmAction, Field, Form, Modal, Module, Screen, mover_seleccion,
+    APP_NAME, App, ConfirmAction, Field, FieldKind, Form, Modal, Module, Screen, mover_seleccion,
 };
-use crate::domain::models::{AppSettings, Language, Mode, TextSize, Theme};
+use crate::domain::models::{ACENTOS, AppSettings, Language, Mode, TextSize, Theme};
 use crate::domain::validation::DomainError;
 use crate::i18n::t;
 use crate::services::actualizacion_service;
@@ -100,6 +100,26 @@ impl App {
                     "Buscar actualizaciones al iniciar",
                     self.settings.buscar_actualizaciones,
                 ),
+                Field::select(
+                    "acento",
+                    "Color de acento",
+                    self.settings.acento.to_string(),
+                    ACENTOS
+                        .iter()
+                        .enumerate()
+                        .map(|(codigo, nombre)| (codigo.to_string(), (*nombre).to_string()))
+                        .collect(),
+                ),
+                Field {
+                    kind: FieldKind::Int { min: 0, max: 8760 },
+                    help: Some("Horas entre copias; 0 desactivadas".to_string()),
+                    ..Field::text(
+                        "copia_horas",
+                        "Copia programada (horas)",
+                        self.settings.copia_horas.to_string(),
+                        4,
+                    )
+                },
             ],
         )
     }
@@ -156,6 +176,8 @@ impl App {
             image_viewer: get("image_viewer"),
             botin_predeterminado: botin,
             buscar_actualizaciones: get("actualizaciones") == "Sí",
+            acento: codigo("acento")?,
+            copia_horas: codigo("copia_horas")?,
         })
     }
 
@@ -271,6 +293,102 @@ impl App {
             Ok(ruta) => self.status = format!("Planilla ODS: {}", ruta.display()),
             Err(error) => self.modal = Some(Modal::Error(error.0)),
         }
+    }
+
+    /// Reconstruye los índices de la base (Ctrl+K), con una copia previa.
+    pub(crate) fn reparar_ajustes(&mut self) {
+        let previo = self.exportaciones_dir().join(format!(
+            "backup_{}_pre_reparar{}.db",
+            crate::domain::dates::ahora_fmt("%Y%m%d_%H%M%S"),
+            self.sufijo_backup()
+        ));
+        // Una base dañada puede no dejarse copiar: se avisa y se repara igual.
+        let copia = match self.db.backup(&previo) {
+            Ok(()) => format!("Backup previo: {}", previo.display()),
+            Err(error) => format!("No se pudo crear el backup previo: {error}"),
+        };
+        match self.db.reparar() {
+            Ok(informe) => {
+                self.status = "Reparación completada".to_string();
+                self.modal = Some(Modal::Info(format!("{informe}\n{copia}")));
+            }
+            Err(error) => {
+                self.modal = Some(Modal::Error(format!(
+                    "No se pudo reparar: {error}\n{copia}"
+                )));
+            }
+        }
+    }
+
+    /// Copia programada: se revisa como mucho una vez por minuto desde el bucle
+    /// de eventos. Devuelve si cambió algo en pantalla.
+    pub fn tick_copia_programada(&mut self) -> bool {
+        if self.settings.copia_horas <= 0
+            || self.db.path().is_none()
+            || self
+                .copia_revisada
+                .is_some_and(|antes| antes.elapsed() < std::time::Duration::from_secs(60))
+        {
+            return false;
+        }
+        self.copia_revisada = Some(std::time::Instant::now());
+        match backup_service::backup_programado(
+            &self.db,
+            &self.paths.export_dir,
+            self.cuenta_id(),
+            self.settings.copia_horas,
+            crate::domain::dates::now_local(),
+        ) {
+            Ok(None) => return false,
+            Ok(Some(ruta)) => self.status = format!("Copia programada: {}", ruta.display()),
+            Err(error) => self.status = format!("No se pudo hacer la copia programada: {error}"),
+        }
+        true
+    }
+
+    /// Descarga el instalador que ofreció la comprobación de actualizaciones.
+    pub(crate) fn descargar_actualizacion(&mut self) {
+        let Some(instalador) = self.instalador.clone() else {
+            return;
+        };
+        if self
+            .descarga
+            .lanzar(instalador, self.paths.data_dir.clone())
+        {
+            self.status = "Descargando el instalador…".to_string();
+        } else {
+            self.status = "El instalador ya se está descargando".to_string();
+        }
+    }
+
+    /// Recoge la descarga y abre el instalador ya verificado. Devuelve si cambió algo.
+    pub fn tick_descarga(&mut self) -> bool {
+        let Some(resultado) = self.descarga.recibir() else {
+            return false;
+        };
+        let abierto = resultado.and_then(|ruta| {
+            if self.abrir_con_sistema {
+                // El Explorador pide la elevación que necesita el instalador.
+                std::process::Command::new("explorer")
+                    .arg(&ruta)
+                    .spawn()
+                    .map_err(|error| format!("No se pudo abrir {}: {error}", ruta.display()))?;
+            }
+            Ok(ruta)
+        });
+        match abierto {
+            Ok(ruta) => {
+                self.status = format!("Instalador verificado: {}", ruta.display());
+                if self.modal.is_none() {
+                    self.modal = Some(Modal::Info(
+                        "El instalador se descargó y verificó (SHA-256).\nCerrá MiFutbolR antes de continuar con la instalación."
+                            .to_string(),
+                    ));
+                }
+            }
+            Err(error) => self.modal = Some(Modal::Error(error)),
+        }
+        true
     }
 
     /// VACUUM + ANALYZE + integridad; antes guarda un backup como hace C
@@ -622,7 +740,14 @@ impl App {
                 if nueva {
                     self.status = format!("Nueva versión disponible: {}", release.version);
                 }
-                if (nueva || manual) && self.modal.is_none() {
+                self.instalador = release.instalador.filter(|_| nueva && cfg!(windows));
+                if self.instalador.is_some() && self.modal.is_none() {
+                    self.modal = Some(Modal::confirm(
+                        "Actualización disponible",
+                        format!("{texto}\n\n¿Descargar e instalar ahora? (S = sí, N = no)"),
+                        ConfirmAction::InstalarActualizacion,
+                    ));
+                } else if (nueva || manual) && self.modal.is_none() {
                     self.modal = Some(Modal::Info(texto));
                 } else if manual {
                     self.status = texto;
@@ -657,7 +782,7 @@ impl App {
             s.image_viewer.as_str()
         };
         format!(
-            "Tema: {}\nIdioma: {}\nModo de menú: {}\nTamaño de texto: {}\nVisor de imágenes: {visor}\nBotín predeterminado: {botin}\nBuscar actualizaciones al iniciar: {}\nMenús ocultos (Personalizado): {ocultos}\nUsuario: {}\nBase de datos: {}\nVersión: {}",
+            "Tema: {}\nIdioma: {}\nModo de menú: {}\nTamaño de texto: {}\nVisor de imágenes: {visor}\nBotín predeterminado: {botin}\nBuscar actualizaciones al iniciar: {}\nColor de acento: {}\nCopia programada: {}\nMenús ocultos (Personalizado): {ocultos}\nUsuario: {}\nBase de datos: {}\nVersión: {}",
             s.theme.label(),
             s.language.label(),
             s.mode.label(),
@@ -666,6 +791,15 @@ impl App {
                 "Sí"
             } else {
                 "No"
+            },
+            usize::try_from(s.acento)
+                .ok()
+                .and_then(|codigo| ACENTOS.get(codigo))
+                .unwrap_or(&ACENTOS[0]),
+            if s.copia_horas == 0 {
+                "desactivada".to_string()
+            } else {
+                format!("cada {} horas", s.copia_horas)
             },
             self.usuario_actual
                 .as_ref()

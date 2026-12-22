@@ -12,11 +12,11 @@ use tui_big_text::{BigText, PixelSize};
 
 use crate::app::App;
 use crate::i18n::t;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 
 /// Dibuja el menú y la ficha del módulo seleccionado.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let idioma = app.settings.language;
     let ancho = area.width >= 100;
     let alto_titulo = if area.height < 34 {

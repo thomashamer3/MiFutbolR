@@ -6,12 +6,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::form;
 
 /// Listado de recordatorios.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     if app.recordatorios.is_empty() {
         frame.render_widget(
             Paragraph::new(match &app.recordatorios_tema {
@@ -105,7 +105,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Agenda fusionada.
 pub fn draw_agenda(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     if app.agenda.is_empty() {
         frame.render_widget(
             Paragraph::new("Agenda vacía.")

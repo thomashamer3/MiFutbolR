@@ -11,12 +11,12 @@ use ratatui::widgets::{
 
 use crate::app::App;
 use crate::domain::models::AlertaPresupuesto;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::{detail, form};
 
 /// Listado con resumen, presupuesto (Gauge), gastos por categoría y vista previa.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let [summary_area, table_area] = Layout::vertical([Constraint::Length(7), Constraint::Min(5)])
         .spacing(1)
         .areas(area);

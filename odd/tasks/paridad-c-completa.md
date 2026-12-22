@@ -21,8 +21,8 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 ## Tasks
 
 - [x] T1 (S1) Contraseñas PBKDF2. Ruta: inline. Riesgo: ítem 2. Prueba: `usuario_service` 8 OK; RED: "Contraseña incorrecta" con la clave correcta.
-- [ ] T2 (S8) Campos de tiendas. Ruta: inline.
-- [ ] T3 (S10) Ajustes. Ruta: inline.
+- [x] T2 (S8) Campos de tiendas. Ruta: inline. Riesgo: ninguno (columnas nuevas con valor por defecto). Prueba: `tienda_guarda_contacto_productos_y_puntaje`.
+- [x] T3 (S10) Ajustes. Ruta: inline. Riesgo: ítem 2 (ejecuta un instalador descargado; exige SHA-256 y confirmación). Prueba: lib 250 OK, `ajustes_ui` 9, `arranque_ui` 7, `paridad_completa_ui` 3.
 - [ ] T4 (S7) Torneos. Ruta: inline.
 - [ ] T5 (S2) Importador. Ruta: inline.
 - [ ] T6 (S3) Carrera. Ruta: inline.

@@ -7,12 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::{detail, form};
 
 /// Listado de equipos con vista previa lateral.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let title = format!(
         " Equipos · {} · {} ",
         app.equipo_filter.estado.label(),
@@ -141,7 +141,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Detalle con la formación del equipo.
 pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(equipo) = &app.equipo_detail else {
         frame.render_widget(
             Paragraph::new(format!("Cargando equipo {id}…"))

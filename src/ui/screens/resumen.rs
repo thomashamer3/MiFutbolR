@@ -7,12 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::scroll;
 
 /// Dibuja la vista previa desplazable.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let titulo = format!(" Resumen compartible · {} ", app.resumen_formato.label());
     let block = Block::bordered()
         .border_type(BorderType::Rounded)

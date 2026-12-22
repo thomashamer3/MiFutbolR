@@ -8,12 +8,12 @@ use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table, Wrap};
 
 use crate::app::{App, Screen};
 use crate::domain::torneos::PartidoTorneoRow;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::form;
 
 /// Dibuja el listado.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     if app.torneos.is_empty() {
         frame.render_widget(
             Paragraph::new("Todavía no hay torneos.\n\nPresioná n para crear uno; se asocian automáticamente los equipos activos.")
@@ -77,7 +77,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Dibuja el detalle.
 pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(ficha) = app.torneo_detail.clone() else {
         frame.render_widget(
             Paragraph::new("Cargando torneo…").style(Style::default().fg(colors.muted)),

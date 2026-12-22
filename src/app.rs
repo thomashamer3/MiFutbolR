@@ -604,6 +604,10 @@ pub enum ConfirmAction {
     GenerarFixture(i64),
     /// Finalizar el torneo indicado (guarda el historial de los equipos).
     FinalizarTorneo(i64),
+    /// Reconstruir los índices de la base.
+    RepararBase,
+    /// Descargar y abrir el instalador de la versión nueva.
+    InstalarActualizacion,
     /// Eliminar la temporada indicada.
     DeleteTemporada(i64),
     /// Eliminar la tienda indicada.
@@ -1684,6 +1688,12 @@ pub struct App {
     pub url_actualizaciones: Option<String>,
     /// Comprobación de actualizaciones en segundo plano.
     pub actualizacion: crate::services::actualizacion_service::ActualizacionWorker,
+    /// Instalador de la última versión nueva encontrada.
+    pub instalador: Option<crate::services::actualizacion_service::Instalador>,
+    /// Descarga del instalador en segundo plano.
+    pub descarga: crate::services::actualizacion_service::DescargaWorker,
+    /// Última vez que se revisó la copia programada.
+    pub copia_revisada: Option<std::time::Instant>,
     /// Editor de menús personalizados.
     pub menus_hub: ListState,
 }
@@ -1912,6 +1922,9 @@ impl App {
             abrir_con_sistema: false,
             url_actualizaciones: None,
             actualizacion: Default::default(),
+            instalador: None,
+            descarga: Default::default(),
+            copia_revisada: None,
             menus_hub: ListState::default().with_selected(Some(0)),
         };
         let _ = app.refresh_usuarios();
@@ -2127,7 +2140,7 @@ impl App {
                 "m: Markdown  h: HTML  t: texto  g: guardar  ↑↓: desplazar  r: regenerar  Esc: volver"
             }
             Screen::AjustesForm => {
-                "Tab/↑↓: campo  Ctrl+S: guardar  Ctrl+B: backup  Ctrl+I: integridad  Ctrl+R: restaurar  Ctrl+G: backups  Ctrl+T: mantenimiento  Ctrl+D: exportar / importar  Ctrl+N: menús  Ctrl+U: actualizaciones  Ctrl+F: ver configuración  Ctrl+Q: restablecer  Esc: volver"
+                "Tab/↑↓: campo  Ctrl+S: guardar  Ctrl+B: backup  Ctrl+I: integridad  Ctrl+R: restaurar  Ctrl+G: backups  Ctrl+T: mantenimiento  Ctrl+K: reparar  Ctrl+D: exportar / importar  Ctrl+N: menús  Ctrl+U: actualizaciones  Ctrl+F: ver configuración  Ctrl+Q: restablecer  Esc: volver"
             }
             Screen::LegacyImportForm => {
                 "Ruta del archivo .db legacy  ·  Ctrl+S: importar  Esc: cancelar"
@@ -2173,7 +2186,9 @@ impl App {
             Screen::Comparador => {
                 "1/2: tipo  Tab: A/B  j/k: mover  Enter: comparar  r: recargar  Esc: volver"
             }
-            Screen::TiendasList => "n: nueva  e: editar  d: borrar  r: refrescar  Esc: volver",
+            Screen::TiendasList => {
+                "Enter: detalle  n: nueva  e: editar  d: borrar  r: refrescar  Esc: volver"
+            }
             Screen::EquipamientoList => {
                 "n: nuevo  e/Enter: editar  d: borrar  s: estadísticas  r: refrescar  Esc: volver"
             }
@@ -2420,6 +2435,14 @@ impl App {
                         "Mantenimiento de la base",
                         "Se creará un backup y luego VACUUM, ANALYZE e integridad. (S = sí, N = no)",
                         ConfirmAction::Mantenimiento,
+                    ));
+                    return Ok(());
+                }
+                KeyCode::Char('k') => {
+                    self.modal = Some(Modal::confirm(
+                        "Reparar la base",
+                        "Se creará un backup y luego se reconstruirán los índices. (S = sí, N = no)",
+                        ConfirmAction::RepararBase,
                     ));
                     return Ok(());
                 }
@@ -3097,6 +3120,8 @@ impl App {
                 }
             }
             ConfirmAction::Mantenimiento => self.mantenimiento_ajustes(),
+            ConfirmAction::RepararBase => self.reparar_ajustes(),
+            ConfirmAction::InstalarActualizacion => self.descargar_actualizacion(),
             ConfirmAction::ImportarRecordatoriosReemplazo => self.importar_recordatorios(true),
             ConfirmAction::DeleteBackupSel(indice) => {
                 if let Some(ruta) = self.backups.get(indice).map(|b| b.ruta.clone()) {
@@ -3733,6 +3758,8 @@ pub fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         redibujar |= app.tick_clima();
         redibujar |= app.tick_sync();
         redibujar |= app.tick_actualizacion();
+        redibujar |= app.tick_descarga();
+        redibujar |= app.tick_copia_programada();
         redibujar |= app.vencer_numero_menu(std::time::Instant::now());
         if redibujar || app.animations.running() {
             terminal.draw(|frame| crate::ui::draw(frame, app))?;

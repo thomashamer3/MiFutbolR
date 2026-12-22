@@ -7,39 +7,30 @@ use crate::domain::models::{AppSettings, Language, Mode, TextSize, Theme};
 
 /// Carga las preferencias; si faltan, devuelve los valores por defecto.
 pub fn load(conn: &Connection) -> Result<AppSettings, DbError> {
-    let row = conn
+    let settings = conn
         .query_row(
             "SELECT theme, language, mode, text_size, image_viewer, botin_predeterminado,
-                    buscar_actualizaciones
+                    buscar_actualizaciones, acento, copia_horas
              FROM settings WHERE id = 1",
             [],
             |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                ))
+                Ok(AppSettings {
+                    theme: Theme::try_from(row.get::<_, i64>(0)?).unwrap_or(Theme::Dark),
+                    language: Language::try_from(row.get::<_, i64>(1)?)
+                        .unwrap_or(Language::Espanol),
+                    mode: Mode::try_from(row.get::<_, i64>(2)?).unwrap_or(Mode::Simple),
+                    text_size: TextSize::try_from(row.get::<_, i64>(3)?)
+                        .unwrap_or(TextSize::Medium),
+                    image_viewer: row.get(4)?,
+                    botin_predeterminado: row.get(5)?,
+                    buscar_actualizaciones: row.get(6)?,
+                    acento: row.get(7)?,
+                    copia_horas: row.get(8)?,
+                })
             },
         )
         .optional()?;
-
-    let Some((theme, language, mode, text_size, image_viewer, botin, actualizaciones)) = row else {
-        return Ok(AppSettings::default());
-    };
-
-    Ok(AppSettings {
-        theme: Theme::try_from(theme).unwrap_or(Theme::Dark),
-        language: Language::try_from(language).unwrap_or(Language::Espanol),
-        mode: Mode::try_from(mode).unwrap_or(Mode::Simple),
-        text_size: TextSize::try_from(text_size).unwrap_or(TextSize::Medium),
-        image_viewer,
-        botin_predeterminado: botin,
-        buscar_actualizaciones: actualizaciones != 0,
-    })
+    Ok(settings.unwrap_or_default())
 }
 
 /// ¿El tutorial de inicio ya se completó?
@@ -66,13 +57,18 @@ pub fn marcar_tutorial(conn: &Connection) -> Result<(), DbError> {
 
 /// Guarda las preferencias (actualiza o crea la fila única).
 pub fn save(conn: &Connection, settings: &AppSettings) -> Result<(), DbError> {
-    let updated = conn.execute(
-        "UPDATE settings
-            SET theme = ?1, language = ?2, mode = ?3, text_size = ?4,
-                image_viewer = ?5, botin_predeterminado = ?6,
-                buscar_actualizaciones = ?7,
-                updated_at = datetime('now','localtime')
-          WHERE id = 1",
+    conn.execute(
+        "INSERT INTO settings
+            (id, theme, language, mode, text_size, image_viewer, botin_predeterminado,
+             buscar_actualizaciones, acento, copia_horas, updated_at)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now','localtime'))
+         ON CONFLICT (id) DO UPDATE SET
+             theme = excluded.theme, language = excluded.language, mode = excluded.mode,
+             text_size = excluded.text_size, image_viewer = excluded.image_viewer,
+             botin_predeterminado = excluded.botin_predeterminado,
+             buscar_actualizaciones = excluded.buscar_actualizaciones,
+             acento = excluded.acento, copia_horas = excluded.copia_horas,
+             updated_at = excluded.updated_at",
         params![
             settings.theme.as_i64(),
             settings.language.as_i64(),
@@ -80,26 +76,11 @@ pub fn save(conn: &Connection, settings: &AppSettings) -> Result<(), DbError> {
             settings.text_size.as_i64(),
             settings.image_viewer,
             settings.botin_predeterminado,
-            i64::from(settings.buscar_actualizaciones),
+            settings.buscar_actualizaciones,
+            settings.acento,
+            settings.copia_horas,
         ],
     )?;
-    if updated == 0 {
-        conn.execute(
-            "INSERT INTO settings
-                (id, theme, language, mode, text_size, image_viewer, botin_predeterminado,
-                 buscar_actualizaciones, updated_at)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, datetime('now','localtime'))",
-            params![
-                settings.theme.as_i64(),
-                settings.language.as_i64(),
-                settings.mode.as_i64(),
-                settings.text_size.as_i64(),
-                settings.image_viewer,
-                settings.botin_predeterminado,
-                i64::from(settings.buscar_actualizaciones),
-            ],
-        )?;
-    }
     Ok(())
 }
 
@@ -160,5 +141,13 @@ mod tests {
         let loaded = load(db.conn()).unwrap();
         assert_eq!(loaded.theme, Theme::HighContrast);
         assert_eq!(loaded.text_size, TextSize::Large);
+        (settings.acento, settings.copia_horas) = (3, 24);
+        save(db.conn(), &settings).unwrap();
+        assert_eq!(load(db.conn()).unwrap(), settings);
+        // Sin fila, la crea.
+        db.conn().execute("DELETE FROM settings", []).unwrap();
+        assert_eq!(load(db.conn()).unwrap(), AppSettings::default());
+        save(db.conn(), &settings).unwrap();
+        assert_eq!(load(db.conn()).unwrap(), settings);
     }
 }

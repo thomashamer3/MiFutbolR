@@ -6,12 +6,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::form;
 
 /// Listado de mediciones.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     if app.progresion.is_empty() {
         frame.render_widget(
             Paragraph::new("Sin mediciones.\n\nPresioná n para cargar una semana; p administra los planes de entrenamiento.")
@@ -90,7 +90,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Listado de planes.
 pub fn draw_planes(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     if app.planes.is_empty() {
         frame.render_widget(
             Paragraph::new("Sin planes. Presioná n para crear uno.")

@@ -4,7 +4,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Padding};
 
-use crate::domain::models::Theme;
+use crate::domain::models::{AppSettings, Theme};
 
 /// Colores de la interfaz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +55,30 @@ impl Palette {
     pub fn muted_style(&self) -> Style {
         Style::default().fg(self.muted)
     }
+}
+
+/// Paleta del tema con el color de acento elegido en Ajustes.
+#[must_use]
+pub fn paleta(settings: &AppSettings) -> Palette {
+    let mut colores = palette(settings.theme);
+    // Sobre fondo claro hacen falta tonos oscuros para que el texto se lea.
+    let claro = settings.theme == Theme::Light;
+    let (r, g, b) = match (settings.acento, claro) {
+        (1, false) => (96, 165, 250),
+        (1, true) => (29, 78, 216),
+        (2, false) => (192, 132, 252),
+        (2, true) => (126, 34, 206),
+        (3, false) => (74, 222, 128),
+        (3, true) => (21, 128, 61),
+        (4, false) => (250, 204, 21),
+        (4, true) => (146, 64, 14),
+        (5, false) => (255, 255, 255),
+        (5, true) => (31, 41, 51),
+        _ => return colores,
+    };
+    colores.accent = Color::Rgb(r, g, b);
+    colores.highlight_bg = colores.accent;
+    colores
 }
 
 /// Devuelve la paleta del tema configurado.
@@ -169,6 +193,24 @@ mod tests {
         for theme in Theme::ALL {
             let palette = palette(*theme);
             assert_ne!(palette.highlight_bg, palette.highlight_fg);
+        }
+    }
+
+    #[test]
+    fn el_acento_cambia_titulos_y_seleccion() {
+        let mut settings = AppSettings::default();
+        for theme in Theme::ALL {
+            settings.theme = *theme;
+            settings.acento = 0;
+            assert_eq!(paleta(&settings), palette(*theme));
+            for acento in 1..=5 {
+                settings.acento = acento;
+                let con_acento = paleta(&settings);
+                assert_eq!(con_acento.accent, con_acento.highlight_bg);
+                assert_ne!(con_acento.accent, con_acento.bg);
+                assert_ne!(con_acento.highlight_bg, con_acento.highlight_fg);
+                assert_eq!(con_acento.fg, palette(*theme).fg);
+            }
         }
     }
 }

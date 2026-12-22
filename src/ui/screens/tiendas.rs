@@ -6,12 +6,12 @@ use ratatui::style::Style;
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::form;
 
 /// Listado.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     if app.tiendas.is_empty() {
         frame.render_widget(
             Paragraph::new("Todavía no hay tiendas. Presioná n para crear una.")
@@ -33,8 +33,11 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         .map(|tienda| {
             let contacto = [
                 tienda.url.as_str(),
+                tienda.direccion.as_str(),
                 tienda.telefono.as_str(),
+                tienda.whatsapp.as_str(),
                 tienda.instagram.as_str(),
+                tienda.email.as_str(),
             ]
             .into_iter()
             .find(|valor| !valor.is_empty())
@@ -45,6 +48,10 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                 Cell::from(tienda.nombre.clone()),
                 Cell::from(tienda.tipo.clone()),
                 Cell::from(contacto),
+                Cell::from(match tienda.rating {
+                    0 => "—".to_string(),
+                    puntaje => format!("{puntaje}/10"),
+                }),
                 Cell::from(if tienda.favorito { "★" } else { "" }),
             ])
         })
@@ -54,12 +61,13 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         area,
         &colors,
         format!(" Tiendas · {} ", app.tiendas.len()),
-        vec!["ID", "Nombre", "Tipo", "Contacto", "Fav"],
+        vec!["ID", "Nombre", "Tipo", "Contacto", "Puntaje", "Fav"],
         vec![
             Constraint::Length(4),
             Constraint::Min(22),
             Constraint::Length(14),
             Constraint::Min(24),
+            Constraint::Length(8),
             Constraint::Length(4),
         ],
         filas,

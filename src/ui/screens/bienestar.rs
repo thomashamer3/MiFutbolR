@@ -8,12 +8,12 @@ use ratatui::widgets::{Cell, Paragraph, Row, Wrap};
 
 use crate::app::App;
 use crate::domain::bienestar::{Seccion, TipoDato};
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::{form, lista};
 
 /// Listado con pestañas por sección.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     // 13 pestañas no entran en una línea: se reparten en dos.
     let [pestanas, cuerpo] =
         Layout::vertical([Constraint::Length(2), Constraint::Min(3)]).areas(area);
@@ -102,7 +102,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Asistente de preparación.
 pub fn draw_asistente(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(asistente) = &app.bienestar_asistente else {
         return;
     };

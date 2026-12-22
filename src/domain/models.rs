@@ -840,7 +840,21 @@ pub struct AppSettings {
     pub botin_predeterminado: i64,
     /// Comprobar actualizaciones al iniciar (una vez por día).
     pub buscar_actualizaciones: bool,
+    /// Color de acento: 0 el del tema; el resto, los códigos de [`ACENTOS`].
+    pub acento: i64,
+    /// Horas entre copias programadas; 0 desactivadas.
+    pub copia_horas: i64,
 }
+
+/// Colores de acento, con el código de MiFutbolC como posición (`estilo.h`).
+pub const ACENTOS: [&str; 6] = [
+    "El del tema",
+    "Azul",
+    "Violeta",
+    "Verde",
+    "Amarillo",
+    "Blanco",
+];
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -852,6 +866,8 @@ impl Default for AppSettings {
             image_viewer: String::new(),
             botin_predeterminado: 0,
             buscar_actualizaciones: true,
+            acento: 0,
+            copia_horas: 0,
         }
     }
 }

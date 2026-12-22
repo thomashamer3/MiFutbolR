@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use crate::app::App;
 use crate::domain::calendario::{EventoCalendario, EventoTipo};
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 
 const MESES: [&str; 12] = [
     "enero",
@@ -29,7 +29,7 @@ const DIAS: [&str; 7] = ["Lu", "Ma", "Mi", "Ju", "Vi", "Sá", "Do"];
 
 /// Dibuja el calendario.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let [cabecera, cuerpo] =
         Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
 
@@ -71,7 +71,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_grilla(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let primer = app.calendario.primer_dia();
     let offset = dates::dia_semana_desde_lunes(primer);
     let dias = app.calendario.dias_del_mes();
@@ -161,7 +161,7 @@ fn draw_grilla(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_panel(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let fecha = app.calendario.seleccionada();
     let block = Block::bordered()
         .border_type(BorderType::Rounded)

@@ -6,12 +6,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Cell, Row};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::{form, lista};
 
 /// Dibuja el listado de cuentas.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let actual = app.usuario_actual.as_ref().map(|usuario| usuario.id);
     if app.usuarios.is_empty() {
         lista::render_vacio(

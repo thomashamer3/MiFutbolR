@@ -7,12 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::form;
 
 /// Dibuja el formulario de ajustes con una muestra del tema.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let mostrar_preview = app
         .form
         .as_ref()
@@ -72,7 +72,7 @@ pub fn draw_backups(frame: &mut Frame, area: Rect, app: &mut App) {
     use crate::services::backup_service::tamano;
     use ratatui::widgets::{Cell, Row, Table};
 
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     if app.backups.is_empty() {
         frame.render_widget(
             Paragraph::new("No hay backups en Exportaciones/. Presioná b para crear uno.")
@@ -130,7 +130,7 @@ pub fn draw_exportar(frame: &mut Frame, area: Rect, app: &mut App) {
     use crate::app_exportar::EXPORT_OPCIONES;
     use ratatui::widgets::{List, ListItem};
 
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let items: Vec<ListItem> = EXPORT_OPCIONES
         .iter()
         .enumerate()
@@ -165,7 +165,7 @@ pub fn draw_exportar(frame: &mut Frame, area: Rect, app: &mut App) {
 pub fn draw_menus(frame: &mut Frame, area: Rect, app: &mut App) {
     use ratatui::widgets::{List, ListItem};
 
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let items: Vec<ListItem> = App::menus_editables()
         .into_iter()
         .map(|module| {

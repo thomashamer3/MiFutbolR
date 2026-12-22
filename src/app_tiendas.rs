@@ -3,9 +3,9 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::{App, ConfirmAction, Field, Form, Modal, Screen};
+use crate::app::{App, ConfirmAction, Field, FieldKind, Form, Modal, Screen};
 use crate::domain::models::FormMode;
-use crate::domain::tiendas::Tienda;
+use crate::domain::tiendas::{PRODUCTOS, Tienda};
 use crate::services::tiendas_service;
 
 impl App {
@@ -42,6 +42,15 @@ impl App {
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 Self::mover_tabla_seleccion(&mut self.tiendas_table, self.tiendas.len(), -1)
+            }
+            KeyCode::Enter => {
+                if let Some(tienda) = self
+                    .tiendas_table
+                    .selected()
+                    .and_then(|indice| self.tiendas.get(indice))
+                {
+                    self.abrir_reporte(tiendas_service::detalle(tienda));
+                }
             }
             KeyCode::Char('n') => self.open_tienda_form(FormMode::Create)?,
             KeyCode::Char('e') => {
@@ -99,18 +108,31 @@ impl App {
             return Ok(());
         }
         let texto = |clave: &str| form.value(clave).unwrap_or("").to_string();
+        let mut productos: Vec<&str> = PRODUCTOS
+            .iter()
+            .filter(|(clave, _)| form.value(clave) == Some("Sí"))
+            .map(|(_, nombre)| *nombre)
+            .collect();
+        let otros = texto("productos");
+        productos.extend(otros.split(',').map(str::trim).filter(|p| !p.is_empty()));
         let tienda = Tienda {
             id: self.tienda_edit_id.unwrap_or(0),
             nombre: texto("nombre"),
             tipo: texto("tipo"),
             url: texto("url"),
+            direccion: texto("direccion"),
             telefono: texto("telefono"),
+            whatsapp: texto("whatsapp"),
             instagram: texto("instagram"),
-            productos: texto("productos"),
+            email: texto("email"),
+            productos: productos.join(", "),
             rango_precio: texto("rango_precio"),
             tiene_envio: form.value("tiene_envio") == Some("Sí"),
+            mercadopago: form.value("mercadopago") == Some("Sí"),
+            rating: texto("rating").trim().parse().unwrap_or(0),
             favorito: form.value("favorito") == Some("Sí"),
             notas: texto("notas"),
+            created_at: String::new(),
         };
         let resultado = match mode {
             FormMode::Create => tiendas_service::crear(self.db.conn(), &tienda).map(|_| ()),
@@ -133,34 +155,34 @@ impl App {
 }
 
 fn tienda_form(tienda: Option<&Tienda>) -> Form {
-    let valor = |clave: &str| {
-        tienda.map_or_else(String::new, |tienda| match clave {
-            "nombre" => tienda.nombre.clone(),
-            "tipo" => tienda.tipo.clone(),
-            "url" => tienda.url.clone(),
-            "telefono" => tienda.telefono.clone(),
-            "instagram" => tienda.instagram.clone(),
-            "productos" => tienda.productos.clone(),
-            "rango_precio" => tienda.rango_precio.clone(),
-            "notas" => tienda.notas.clone(),
-            _ => String::new(),
-        })
-    };
-    let campos = vec![
-        Field::text("nombre", "Nombre", valor("nombre"), 100).required(),
-        Field::text("tipo", "Tipo (física/online)", valor("tipo"), 40),
-        Field::text("url", "URL", valor("url"), 200),
-        Field::text("telefono", "Teléfono", valor("telefono"), 40),
-        Field::text("instagram", "Instagram", valor("instagram"), 80),
-        Field::text("productos", "Productos", valor("productos"), 160),
-        Field::text("rango_precio", "Rango de precio", valor("rango_precio"), 40),
-        Field::boolean(
-            "tiene_envio",
-            "Tiene envío",
-            tienda.is_some_and(|t| t.tiene_envio),
-        ),
-        Field::boolean("favorito", "Favorita", tienda.is_some_and(|t| t.favorito)),
-        Field::text("notas", "Notas", valor("notas"), 240),
+    let t = tienda.cloned().unwrap_or_default();
+    let mut campos = vec![
+        Field::text("nombre", "Nombre", &*t.nombre, 100).required(),
+        Field::text("tipo", "Tipo (física/online)", &*t.tipo, 40),
+        Field::text("url", "URL", &*t.url, 200),
+        Field::text("direccion", "Dirección", &*t.direccion, 200),
+        Field::text("telefono", "Teléfono", &*t.telefono, 40),
+        Field::text("whatsapp", "WhatsApp", &*t.whatsapp, 40),
+        Field::text("instagram", "Instagram", &*t.instagram, 80),
+        Field::text("email", "Email", &*t.email, 100),
     ];
+    campos.extend(
+        PRODUCTOS.iter().map(|(clave, nombre)| {
+            Field::boolean(clave, &format!("Vende {nombre}"), t.vende(nombre))
+        }),
+    );
+    campos.extend([
+        Field::text("productos", "Otros productos", t.otros_productos(), 160),
+        Field::text("rango_precio", "Rango de precio", &*t.rango_precio, 40),
+        Field::boolean("tiene_envio", "Tiene envío", t.tiene_envio),
+        Field::boolean("mercadopago", "Acepta Mercado Pago", t.mercadopago),
+        Field {
+            kind: FieldKind::Int { min: 0, max: 10 },
+            help: Some("1 a 10; 0 sin puntuar".to_string()),
+            ..Field::text("rating", "Puntaje", t.rating.to_string(), 2)
+        },
+        Field::boolean("favorito", "Favorita", t.favorito),
+        Field::text("notas", "Notas", &*t.notas, 240),
+    ]);
     Form::new("Tienda", campos)
 }

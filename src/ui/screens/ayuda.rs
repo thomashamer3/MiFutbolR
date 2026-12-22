@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 
 /// Atajos documentados.
 const ATAJOS: &[(&str, &str)] = &[
@@ -62,6 +62,10 @@ const ATAJOS_MODULOS: &[(&str, &str)] = &[
         "Mantenimiento: backup, VACUUM, ANALYZE e integridad",
     ),
     (
+        "Ctrl+K (Ajustes)",
+        "Reparar la base: backup y reconstrucción de los índices",
+    ),
+    (
         "Ctrl+D (Ajustes)",
         "Exportar / Importar: todo, XLSX, ODS, PDF, base, móvil, legacy e importar JSON/TXT/CSV/HTML",
     ),
@@ -83,7 +87,7 @@ const ATAJOS_MODULOS: &[(&str, &str)] = &[
     ),
     (
         "Ctrl+U (Ajustes)",
-        "Buscar actualizaciones (solo avisa y muestra el enlace)",
+        "Buscar actualizaciones (en Windows ofrece descargar e instalar)",
     ),
     (
         "Ctrl+F / Ctrl+Q (Ajustes)",
@@ -150,7 +154,7 @@ const ATAJOS_MODULOS: &[(&str, &str)] = &[
 
 /// Dibuja la pantalla de ayuda.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let mut lines = vec![Line::from(Span::styled(
         "Atajos globales",
         Style::default()

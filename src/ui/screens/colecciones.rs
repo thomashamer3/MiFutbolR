@@ -8,7 +8,7 @@ use ratatui::widgets::{Cell, Row, TableState, Tabs};
 use crate::app::App;
 use crate::domain::colecciones::{ESTADOS_ITEM, InventarioItem, TIPOS_ITEM, etiqueta};
 use crate::domain::dates;
-use crate::ui::theme::{Palette, palette};
+use crate::ui::theme::{Palette, paleta};
 use crate::ui::widgets::{form, lista};
 
 fn tabla_items(
@@ -58,7 +58,7 @@ fn tabla_items(
 
 /// Listado con pestañas Inventario / Colecciones.
 pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let [pestanas, cuerpo] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(area);
     frame.render_widget(
@@ -122,7 +122,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Ítems de una colección.
 pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let nombre = app
         .colecciones
         .iter()

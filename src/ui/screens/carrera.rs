@@ -8,13 +8,13 @@ use ratatui::widgets::{Block, BorderType, Cell, List, ListItem, Paragraph, Row, 
 
 use crate::app::App;
 use crate::app_carrera::CARRERA_SECCIONES;
-use crate::ui::theme::{Palette, palette};
+use crate::ui::theme::{Palette, paleta};
 use crate::ui::widgets::form;
 use crate::ui::widgets::{detail, scroll};
 
 /// Hub de carrera.
 pub fn draw_menu(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let items: Vec<ListItem> = CARRERA_SECCIONES
         .iter()
         .map(|(titulo, descripcion)| {
@@ -110,7 +110,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Resumen de carrera.
 pub fn draw_resumen(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(resumen) = &app.carrera_resumen else {
         frame.render_widget(
             Paragraph::new("Sin datos de carrera todavía.")
@@ -185,7 +185,7 @@ pub fn draw_resumen(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Listado de hitos.
 pub fn draw_hitos(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .title(" Hitos de carrera ")
@@ -239,7 +239,7 @@ pub fn draw_hitos(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Timeline vertical.
 pub fn draw_timeline(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let mut lines = Vec::new();
     if app.carrera_timeline.is_empty() {
         lines.push(Line::from("Sin eventos para mostrar."));
@@ -265,7 +265,7 @@ pub fn draw_timeline(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Hall of Fame.
 pub fn draw_hall(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let mut lines = Vec::new();
     if let Some(hall) = &app.carrera_hall {
         linea(
@@ -308,7 +308,7 @@ pub fn draw_hall(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Perfil dinámico.
 pub fn draw_perfil(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let mut lines = Vec::new();
     if let Some(perfil) = &app.carrera_perfil {
         linea(&mut lines, &colors, "Etiqueta", &perfil.etiqueta);
@@ -338,7 +338,7 @@ pub fn draw_perfil(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Modo retro: misma fecha en años anteriores.
 pub fn draw_retro(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let mut lines = Vec::new();
     if app.carrera_retro.is_empty() {
         lines.push(Line::from(
@@ -379,7 +379,7 @@ pub fn draw_retro(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Logros (badges).
 pub fn draw_logros(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let mut lines = Vec::new();
     if let Some(resumen) = &app.carrera_resumen {
         for badge in &resumen.badges {

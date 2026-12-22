@@ -6,11 +6,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 
 /// Dibuja la lista de récords y el detalle del seleccionado.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let [lista, detalle] =
         Layout::vertical([Constraint::Min(8), Constraint::Length(5)]).areas(area);
 

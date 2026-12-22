@@ -74,6 +74,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/019_notificaciones.sql"),
     include_str!("../../migrations/020_equipamiento.sql"),
     include_str!("../../migrations/021_sync_v2.sql"),
+    include_str!("../../migrations/022_tiendas.sql"),
+    include_str!("../../migrations/023_ajustes.sql"),
 ];
 
 /// Versión de esquema que espera esta compilación.
@@ -220,6 +222,18 @@ impl Database {
             despues / 1024,
             self.integrity()?
         ))
+    }
+
+    /// "Reparar" de `db_integridad.c`: reconstruye los índices y vuelve a comprobar.
+    pub fn reparar(&self) -> Result<String, DbError> {
+        self.conn.execute_batch("REINDEX;")?;
+        let informe = self.integrity()?;
+        let consejo = if informe.contains("Integridad: ok") {
+            "Índices reconstruidos."
+        } else {
+            "Índices reconstruidos, pero siguen los errores: restaura una copia de seguridad."
+        };
+        Ok(format!("{consejo}\n{informe}"))
     }
 
     /// Ejecuta las comprobaciones de integridad (§18.5) y devuelve un resumen.

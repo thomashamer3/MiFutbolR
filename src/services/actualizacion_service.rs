@@ -4,11 +4,11 @@
 //!
 //! C consulta `releases/latest` de la API de GitHub, compara `tag_name` (o
 //! `name`) con su versión y, si hay una más nueva, descarga y ejecuta el
-//! instalador `.exe`. Aquí solo se consulta y se muestra el enlace: no se
-//! descarga ni se instala nada.
+//! instalador `.exe` solo si coincide con el SHA-256 que publica GitHub. Aquí
+//! igual, siempre con confirmación; sin instalador se muestra el enlace.
 
 use std::cmp::Ordering;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -32,6 +32,72 @@ pub struct Release {
     pub version: String,
     /// Página de la release (`html_url`).
     pub url: String,
+    /// Instalador `.exe`, si la release lo publica con su SHA-256.
+    pub instalador: Option<Instalador>,
+}
+
+/// Instalador publicado en una release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instalador {
+    /// Dirección de descarga.
+    pub url: String,
+    /// SHA-256 en hexadecimal que calculó GitHub al subirlo.
+    pub sha256: String,
+}
+
+/// Primer `.exe` con `digest` de los archivos de la release. Sin `digest` no hay
+/// con qué verificarlo, así que no se ofrece.
+fn extraer_instalador(json: &serde_json::Value) -> Option<Instalador> {
+    json["assets"].as_array()?.iter().find_map(|asset| {
+        let nombre = asset["name"].as_str()?.to_ascii_lowercase();
+        let sha256 = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+        (nombre.ends_with(".exe") && sha256.len() == 64).then_some(Instalador {
+            url: asset["browser_download_url"].as_str()?.to_string(),
+            sha256: sha256.to_ascii_lowercase(),
+        })
+    })
+}
+
+/// Tope de la descarga del instalador.
+const MAX_INSTALADOR: u64 = 200 * 1024 * 1024;
+
+/// Descarga el instalador en `dir` y comprueba su SHA-256
+/// (`verificar_y_ejecutar_instalador` de C). Si no coincide no escribe nada.
+pub fn descargar(instalador: &Instalador, dir: &Path) -> Result<PathBuf, String> {
+    use sha2::Digest;
+    use std::fmt::Write as _;
+
+    let agente: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(600)))
+        .build()
+        .into();
+    let datos = agente
+        .get(&instalador.url)
+        .header("User-Agent", "MiFutbolR")
+        .call()
+        .map_err(|error| format!("No se pudo descargar el instalador: {error}"))?
+        .body_mut()
+        .with_config()
+        .limit(MAX_INSTALADOR)
+        .read_to_vec()
+        .map_err(|error| format!("No se pudo descargar el instalador: {error}"))?;
+    let calculado = sha2::Sha256::digest(&datos)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
+    if calculado != instalador.sha256 {
+        return Err(
+            "El instalador descargado no coincide con el publicado en GitHub (SHA-256). No se ejecutó."
+                .to_string(),
+        );
+    }
+    let destino = dir.join("MiFutbolR-Setup.exe");
+    std::fs::write(&destino, datos)
+        .map_err(|error| format!("No se pudo guardar el instalador: {error}"))?;
+    Ok(destino)
 }
 
 /// `mayor.menor.parche`; acepta prefijo `v`/`V` y partes faltantes (= 0), como C.
@@ -101,6 +167,7 @@ pub fn consultar(url: &str) -> Result<Release, String> {
     Ok(Release {
         version,
         url: texto_de("html_url").unwrap_or_default(),
+        instalador: extraer_instalador(&json),
     })
 }
 
@@ -120,6 +187,38 @@ pub fn mensaje(actual: &str, release: &Release) -> (bool, String) {
             format!("Estás usando una versión de desarrollo ({actual})."),
         ),
         Ordering::Equal => (false, format!("Estás usando la última versión ({actual}).")),
+    }
+}
+
+/// Descarga del instalador en segundo plano.
+#[derive(Default)]
+pub struct DescargaWorker {
+    canal: Option<Receiver<Result<PathBuf, String>>>,
+}
+
+impl DescargaWorker {
+    /// Lanza la descarga. `false` si ya había una en curso.
+    pub fn lanzar(&mut self, instalador: Instalador, dir: PathBuf) -> bool {
+        if self.canal.is_some() {
+            return false;
+        }
+        let (envio, recepcion) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = envio.send(descargar(&instalador, &dir));
+        });
+        self.canal = Some(recepcion);
+        true
+    }
+
+    /// Resultado si ya terminó, sin esperar.
+    pub fn recibir(&mut self) -> Option<Result<PathBuf, String>> {
+        let resultado = match self.canal.as_ref()?.try_recv() {
+            Ok(resultado) => resultado,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("La descarga terminó sin resultado".to_string()),
+        };
+        self.canal = None;
+        Some(resultado)
     }
 }
 
@@ -248,5 +347,42 @@ pub(crate) mod tests {
         assert!(manual);
         assert_eq!(resultado.unwrap().version, "0.0.1");
         assert!(worker.recibir().is_none());
+    }
+
+    #[test]
+    fn el_instalador_se_descarga_solo_si_coincide_el_sha256() {
+        // SHA-256 de «hola».
+        const HOLA: &str = "b221d9dbb083a7f33428d7c2a3c3198ae925614d70210e28716ccaa7cd4ddb79";
+        let json = |digest: &str| {
+            serde_json::json!({"assets": [
+                {"name": "MiFutbolR-linux.tar.gz", "digest": format!("sha256:{HOLA}"), "browser_download_url": "x"},
+                {"name": "MiFutbolR-Setup-9.0.0.exe", "digest": digest, "browser_download_url": "http://e/s.exe"},
+            ]})
+        };
+        let encontrado = extraer_instalador(&json(&format!("sha256:{HOLA}"))).unwrap();
+        assert_eq!(
+            (encontrado.url.as_str(), encontrado.sha256.as_str()),
+            ("http://e/s.exe", HOLA)
+        );
+        assert!(
+            extraer_instalador(&json("")).is_none(),
+            "sin digest no se ofrece"
+        );
+        assert!(extraer_instalador(&serde_json::json!({})).is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut instalador = Instalador {
+            url: servidor_falso(200, "hola"),
+            sha256: "0".repeat(64),
+        };
+        assert!(
+            descargar(&instalador, dir.path())
+                .unwrap_err()
+                .contains("SHA-256")
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        instalador.sha256 = HOLA.to_string();
+        let ruta = descargar(&instalador, dir.path()).unwrap();
+        assert_eq!(std::fs::read(ruta).unwrap(), b"hola");
     }
 }

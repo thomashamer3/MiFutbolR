@@ -8,7 +8,7 @@ use ratatui::widgets::{List, ListItem, Paragraph, Wrap};
 
 use crate::app::App;
 use crate::app_sync::SYNC_OPCIONES;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 use crate::ui::widgets::form;
 
 fn o_guion(texto: &str) -> &str {
@@ -17,7 +17,7 @@ fn o_guion(texto: &str) -> &str {
 
 /// Menú a la izquierda, estado a la derecha. El token nunca se muestra.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let [menu, panel] =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(area);
     let items: Vec<ListItem> = SYNC_OPCIONES
@@ -116,7 +116,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
 
 /// Primer conflicto con las dos versiones.
 pub fn draw_conflicto(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let lineas = match &app.sync_estado.conflicto {
         Some((titulo, local, servidor)) => vec![
             Line::from(titulo.clone()),

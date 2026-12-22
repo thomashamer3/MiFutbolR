@@ -85,6 +85,54 @@ pub fn listar(dir: &Path, usuario: Option<i64>) -> Vec<BackupInfo> {
     backups
 }
 
+/// Copias programadas que se conservan por cuenta.
+pub const MAX_COPIAS_PROGRAMADAS: usize = 10;
+
+/// Copia programada (`verificar_backup_programado` de `backup.c`): si la última
+/// tiene `horas` o más, crea `backup_<AAAAMMDD_HHMMSS>_auto<_u<id>>.db`.
+/// C no borra las viejas; aquí quedan las últimas [`MAX_COPIAS_PROGRAMADAS`].
+pub fn backup_programado(
+    db: &crate::db::Database,
+    dir: &Path,
+    usuario: Option<i64>,
+    horas: i64,
+    ahora: jiff::civil::DateTime,
+) -> Result<Option<PathBuf>, String> {
+    if horas <= 0 || !crate::db::tiene_datos_usuario(db.conn()) {
+        return Ok(None);
+    }
+    let cola = format!("_auto{}.db", sufijo_cuenta(usuario));
+    let mut copias: Vec<(jiff::civil::DateTime, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entrada| {
+            let nombre = entrada.file_name().to_string_lossy().into_owned();
+            let sello = nombre.strip_prefix("backup_")?.strip_suffix(&cola)?;
+            let fecha = jiff::civil::DateTime::strptime("%Y%m%d_%H%M%S", sello).ok()?;
+            Some((fecha, entrada.path()))
+        })
+        .collect();
+    copias.sort();
+    let limite = ahora
+        .checked_sub(jiff::SignedDuration::from_hours(horas))
+        .map_err(|e| e.to_string())?;
+    // Una copia "del futuro" (reloj corregido) no debe frenar las siguientes.
+    if copias
+        .iter()
+        .any(|(fecha, _)| *fecha > limite && *fecha <= ahora)
+    {
+        return Ok(None);
+    }
+    let destino = dir.join(format!("backup_{}{cola}", ahora.strftime("%Y%m%d_%H%M%S")));
+    db.backup(&destino).map_err(|e| e.to_string())?;
+    let sobran = (copias.len() + 1).saturating_sub(MAX_COPIAS_PROGRAMADAS);
+    for (_, vieja) in copias.iter().take(sobran) {
+        let _ = std::fs::remove_file(vieja);
+    }
+    Ok(Some(destino))
+}
+
 /// Días distintos que conserva el backup de inicio (`BACKUP_HISTORIAL_MAX` de `db.c`).
 pub const DIAS_BACKUP_INICIO: usize = 7;
 
@@ -261,5 +309,40 @@ mod tests {
         assert!(nombres(Some(3)).is_empty());
         assert_eq!(propietario("backup_x_uX.db"), None);
         assert_eq!(sufijo_cuenta(Some(7)), "_u7");
+    }
+
+    #[test]
+    fn la_copia_programada_respeta_el_intervalo_y_la_cuenta() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let copiar = |horas, usuario, ahora| {
+            backup_programado(&db, dir.path(), usuario, horas, ahora).unwrap()
+        };
+        assert!(copiar(6, None, fecha(1, 8)).is_none(), "sin datos no copia");
+        db.conn()
+            .execute("INSERT INTO cancha (nombre) VALUES ('Sur')", [])
+            .unwrap();
+        let ajena = dir.path().join("backup_manual.db");
+        std::fs::write(&ajena, b"x").unwrap();
+
+        assert!(copiar(0, None, fecha(1, 8)).is_none(), "desactivada");
+        assert!(copiar(6, None, fecha(1, 8)).unwrap().is_file());
+        assert!(copiar(6, None, fecha(1, 13)).is_none(), "faltan horas");
+        assert!(copiar(6, Some(2), fecha(1, 13)).is_some(), "otra cuenta");
+        assert!(copiar(6, None, fecha(1, 14)).is_some());
+        for dia in 2..=12 {
+            assert!(copiar(6, None, fecha(dia, 8)).is_some());
+        }
+        let propias = listar(dir.path(), None)
+            .iter()
+            .filter(|b| b.nombre.ends_with("_auto.db"))
+            .count();
+        assert_eq!(propias, MAX_COPIAS_PROGRAMADAS);
+        assert_eq!(
+            listar(dir.path(), Some(2)).len(),
+            1,
+            "no toca las de otra cuenta"
+        );
+        assert!(ajena.is_file(), "no toca las copias manuales");
     }
 }

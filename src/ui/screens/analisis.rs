@@ -8,7 +8,7 @@ use ratatui::widgets::{Bar, BarChart, Cell, Paragraph, Row, Table, Wrap};
 
 use crate::app::App;
 use crate::domain::analisis::{Promedios, Tendencia};
-use crate::ui::theme::{Palette, palette};
+use crate::ui::theme::{Palette, paleta};
 use crate::ui::widgets::form;
 
 fn titulo(colors: &Palette, texto: &str) -> Line<'static> {
@@ -65,7 +65,7 @@ const fn resultado(codigo: i64) -> &'static str {
 
 /// Análisis básico (`mostrar_analisis_basico`).
 pub fn draw_basico(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(b) = &app.analisis_basico else {
         sin_datos(frame, area, &colors, "Análisis básico");
         return;
@@ -129,7 +129,7 @@ pub fn draw_basico(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Evolución temporal (las 8 opciones de `mostrar_evolucion_temporal`).
 pub fn draw_evolucion(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(e) = &app.analisis_evolucion else {
         sin_datos(frame, area, &colors, "Evolución temporal");
         return;
@@ -249,7 +249,7 @@ pub fn draw_evolucion(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Química: mejor combinación automática y duplas cargadas a mano.
 pub fn draw_quimica(frame: &mut Frame, area: Rect, app: &mut App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let [mejor_area, tabla_area] =
         Layout::vertical([Constraint::Length(4), Constraint::Min(4)]).areas(area);
     let mejor = match &app.quimica_mejor {

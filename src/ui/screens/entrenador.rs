@@ -8,13 +8,13 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::App;
 use crate::domain::entrenador::Severidad;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 
 const NIVELES: [&str; 4] = ["desactivado", "bajo", "medio", "alto"];
 
 /// Pantalla del entrenador.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let Some(a) = &app.entrenador else {
         return;
     };

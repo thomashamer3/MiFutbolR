@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use crate::app::App;
-use crate::ui::theme::palette;
+use crate::ui::theme::paleta;
 
 const PASOS: [(&str, &str); 4] = [
     (
@@ -30,7 +30,7 @@ const PASOS: [(&str, &str); 4] = [
 
 /// Dibuja el tutorial.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let colors = palette(app.settings.theme);
+    let colors = paleta(&app.settings);
     let paso = app.tutorial_paso.min(PASOS.len() - 1);
     let (titulo, texto) = PASOS[paso];
 
