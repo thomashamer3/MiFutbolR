@@ -1,0 +1,19 @@
+{"meta":{"source":"MiFutbolC/utils.c","commit":"c8101b8"}}
+{"fn":"html_escape_a","input":"","output":""}
+{"fn":"html_escape_a","input":"plain","output":"plain"}
+{"fn":"html_escape_a","input":"a & b","output":"a &amp; b"}
+{"fn":"html_escape_a","input":"<script>alert(\"x\")</script>","output":"&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"}
+{"fn":"html_escape_a","input":"O'Neil","output":"O&#39;Neil"}
+{"fn":"html_escape_a","input":"Peñarol & Nacional","output":"Peñarol &amp; Nacional"}
+{"fn":"html_escape_a","input":"&amp;","output":"&amp;amp;"}
+{"fn":"html_escape_a","input":"\"'<>&","output":"&quot;&#39;&lt;&gt;&amp;"}
+{"fn":"format_date_for_display","input":"2024-01-15","output":"15/01/2024"}
+{"fn":"format_date_for_display","input":"1999-07-04","output":"04/07/1999"}
+{"fn":"format_date_for_display","input":"2024-02-29","output":"29/02/2024"}
+{"fn":"format_date_for_display","input":"2024-12-31 18:30","output":"31/12/2024 18:30"}
+{"fn":"format_date_for_display","input":"2024-02-29 09:05:00","output":"29/02/2024 09:05:00"}
+{"fn":"convert_display_date_to_storage","input":"15/01/2024","output":"2024-01-15"}
+{"fn":"convert_display_date_to_storage","input":"04/07/1999","output":"1999-07-04"}
+{"fn":"convert_display_date_to_storage","input":"29/02/2024","output":"2024-02-29"}
+{"fn":"convert_display_date_to_storage","input":"31/12/2024 18:30","output":"2024-12-31 18:30"}
+{"fn":"convert_display_date_to_storage","input":"29/02/2024 09:05:00","output":"2024-02-29 09:05:00"}
