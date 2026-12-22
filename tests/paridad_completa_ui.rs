@@ -127,3 +127,62 @@ fn una_version_nueva_con_instalador_pide_confirmacion() {
     );
     assert!(app.paths.data_dir.join("MiFutbolR-Setup.exe").is_file());
 }
+
+#[test]
+fn copa_con_equipos_por_nombre_estadisticas_y_campeon() {
+    let (mut app, _dir) = test_app();
+    abrir_opcion(&mut app, Module::Torneos);
+    press(&mut app, KeyCode::Char('n'));
+    poner(&mut app, "nombre", "Copa Sur");
+    poner(&mut app, "tipo", "2");
+    press_ctrl(&mut app, 's');
+    assert!(matches!(app.current_screen(), Screen::TorneoDetail(_)));
+
+    press(&mut app, KeyCode::Char('i'));
+    poner(&mut app, "equipos", "Rojo; Azul; Verde");
+    press_ctrl(&mut app, 's');
+    assert_eq!(app.torneo_detail.as_ref().unwrap().equipos.len(), 3);
+
+    press(&mut app, KeyCode::Char('g'));
+    press(&mut app, KeyCode::Enter);
+    let texto = render_con(&mut app, 140, 30);
+    assert!(texto.contains("Semifinal"), "{texto}");
+
+    for esperado in ["Siguiente ronda: Final", "Campeón"] {
+        let pendiente = app
+            .torneo_detail
+            .as_ref()
+            .unwrap()
+            .partidos
+            .iter()
+            .position(|p| !p.jugado());
+        app.torneo_partidos_table.select(pendiente);
+        press(&mut app, KeyCode::Char('r'));
+        poner(&mut app, "local", "2");
+        press_ctrl(&mut app, 's');
+        assert!(app.status.contains(esperado), "{}", app.status);
+    }
+
+    press(&mut app, KeyCode::Char('p'));
+    assert!(app.status.contains("no tienen jugadores"), "{}", app.status);
+    let id = app.torneo_detail.as_ref().unwrap().equipos[0].id;
+    app.db
+        .conn()
+        .execute(
+            "INSERT INTO jugador (equipo_id, nombre, numero, posicion) VALUES (?1, 'Ana', 9, 3)",
+            [id],
+        )
+        .unwrap();
+    for (goles, total) in [("3", "3 gol"), ("-1", "2 gol")] {
+        press(&mut app, KeyCode::Char('p'));
+        poner(&mut app, "goles", goles);
+        press_ctrl(&mut app, 's');
+        assert!(app.status.contains(total), "{}", app.status);
+    }
+    press(&mut app, KeyCode::Char('x'));
+    assert!(
+        app.reporte.texto().contains("Ana"),
+        "{}",
+        app.reporte.texto()
+    );
+}

@@ -47,7 +47,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         [
             Constraint::Length(4),
             Constraint::Min(24),
-            Constraint::Length(14),
+            Constraint::Length(26),
             Constraint::Length(8),
             Constraint::Min(14),
         ],
@@ -174,6 +174,7 @@ fn draw_fixture(
         );
         return;
     }
+    let con_fases = ficha.torneo.tipo.tiene_eliminacion();
     let filas: Vec<Row> = ficha
         .partidos
         .iter()
@@ -189,7 +190,11 @@ fn draw_fixture(
                 Cell::from(partido.local.clone()),
                 Cell::from(partido.visitante.clone()),
                 Cell::from(marcador),
-                Cell::from(partido.estado.clone()),
+                Cell::from(if con_fases {
+                    partido.fase.clone()
+                } else {
+                    partido.estado.clone()
+                }),
             ])
         })
         .collect();
@@ -200,11 +205,18 @@ fn draw_fixture(
             Constraint::Min(14),
             Constraint::Min(14),
             Constraint::Length(8),
-            Constraint::Length(10),
+            Constraint::Length(if con_fases { 18 } else { 10 }),
         ],
     )
     .header(
-        Row::new(vec!["#", "Local", "Visitante", "Marcador", "Estado"]).style(
+        Row::new(vec![
+            "#",
+            "Local",
+            "Visitante",
+            "Marcador",
+            if con_fases { "Fase" } else { "Estado" },
+        ])
+        .style(
             Style::default()
                 .fg(colors.muted)
                 .add_modifier(Modifier::BOLD),
@@ -237,8 +249,16 @@ fn draw_tabla(
         .iter()
         .enumerate()
         .map(|(indice, fila)| {
+            // Con grupos, la posición es dentro del grupo: A1, A2, B1…
+            let puesto = indice
+                - ficha
+                    .tabla
+                    .iter()
+                    .position(|f| f.grupo == fila.grupo)
+                    .unwrap_or(0)
+                + 1;
             Row::new(vec![
-                Cell::from((indice + 1).to_string()),
+                Cell::from(format!("{}{puesto}", fila.grupo)),
                 Cell::from(fila.equipo.clone()),
                 Cell::from(fila.pj.to_string()),
                 Cell::from(fila.pg.to_string()),

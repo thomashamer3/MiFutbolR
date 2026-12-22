@@ -8,11 +8,26 @@ pub enum TipoTorneo {
     SoloIda,
     /// Todos contra todos, ida y vuelta.
     IdaYVuelta,
+    /// Copa: quien pierde queda afuera.
+    EliminacionDirecta,
+    /// Grupos y después eliminación entre los dos mejores de cada uno.
+    GruposYEliminacion,
 }
 
 impl TipoTorneo {
     /// Todos los tipos.
-    pub const ALL: [Self; 2] = [Self::SoloIda, Self::IdaYVuelta];
+    pub const ALL: [Self; 4] = [
+        Self::SoloIda,
+        Self::IdaYVuelta,
+        Self::EliminacionDirecta,
+        Self::GruposYEliminacion,
+    ];
+
+    /// ¿Se define con partidos de eliminación?
+    #[must_use]
+    pub const fn tiene_eliminacion(self) -> bool {
+        matches!(self, Self::EliminacionDirecta | Self::GruposYEliminacion)
+    }
 
     /// Etiqueta.
     #[must_use]
@@ -20,6 +35,8 @@ impl TipoTorneo {
         match self {
             Self::SoloIda => "Solo ida",
             Self::IdaYVuelta => "Ida y vuelta",
+            Self::EliminacionDirecta => "Copa (eliminación directa)",
+            Self::GruposYEliminacion => "Grupos y eliminación",
         }
     }
 
@@ -29,16 +46,19 @@ impl TipoTorneo {
         match self {
             Self::SoloIda => 0,
             Self::IdaYVuelta => 1,
+            Self::EliminacionDirecta => 2,
+            Self::GruposYEliminacion => 3,
         }
     }
 
     /// Desde el código persistido.
     #[must_use]
     pub const fn from_i64(valor: i64) -> Self {
-        if valor == 1 {
-            Self::IdaYVuelta
-        } else {
-            Self::SoloIda
+        match valor {
+            1 => Self::IdaYVuelta,
+            2 => Self::EliminacionDirecta,
+            3 => Self::GruposYEliminacion,
+            _ => Self::SoloIda,
         }
     }
 }
@@ -90,9 +110,62 @@ pub struct PartidoTorneoRow {
     pub fase: String,
 }
 
+impl PartidoTorneoRow {
+    /// ¿Tiene resultado?
+    #[must_use]
+    pub fn jugado(&self) -> bool {
+        self.estado == "Jugado"
+    }
+
+    /// Letra del grupo; `None` en la liga y en las rondas de eliminación.
+    #[must_use]
+    pub fn grupo(&self) -> Option<&str> {
+        self.fase.strip_prefix(PREFIJO_GRUPO)
+    }
+
+    /// Quien perdió un partido jugado.
+    #[must_use]
+    pub fn perdedor(&self) -> Option<i64> {
+        match (self.jugado(), self.goles_local.cmp(&self.goles_visitante)) {
+            (true, std::cmp::Ordering::Less) => Some(self.local_id),
+            (true, std::cmp::Ordering::Greater) => Some(self.visitante_id),
+            _ => None,
+        }
+    }
+}
+
+/// Fase de los partidos de liga.
+pub const FASE_LIGA: &str = "Fase de Grupos";
+
+/// Prefijo de la fase de un partido de grupo: `Grupo A`.
+pub const PREFIJO_GRUPO: &str = "Grupo ";
+
+/// Totales de un jugador en un torneo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JugadorTorneo {
+    /// Id del jugador.
+    pub jugador_id: i64,
+    /// Jugador.
+    pub jugador: String,
+    /// Equipo.
+    pub equipo: String,
+    /// Goles.
+    pub goles: i64,
+    /// Asistencias.
+    pub asistencias: i64,
+    /// Tarjetas amarillas.
+    pub amarillas: i64,
+    /// Tarjetas rojas.
+    pub rojas: i64,
+    /// Minutos jugados.
+    pub minutos: i64,
+}
+
 /// Fila de la tabla de posiciones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandingRow {
+    /// Letra del grupo, vacía si no hay grupos.
+    pub grupo: String,
     /// Id del equipo.
     pub equipo_id: i64,
     /// Equipo.
@@ -158,10 +231,7 @@ impl TorneoFicha {
     /// Partidos jugados.
     #[must_use]
     pub fn jugados(&self) -> usize {
-        self.partidos
-            .iter()
-            .filter(|p| p.estado == "Jugado")
-            .count()
+        self.partidos.iter().filter(|p| p.jugado()).count()
     }
 
     /// ¿Fixture generado?

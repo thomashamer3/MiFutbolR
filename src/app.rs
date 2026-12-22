@@ -557,6 +557,10 @@ pub enum Eleccion {
     NuevaNotificacion,
     /// Bienestar → informe personal mensual en PDF.
     InformeBienestar,
+    /// Torneo → equipos inscritos, por nombre.
+    EquiposTorneo(i64),
+    /// Torneo → sumar estadísticas a un jugador.
+    JugadorTorneo(i64),
 }
 
 /// Acción confirmable en un modal.
@@ -2165,7 +2169,7 @@ impl App {
                 "n: nuevo  e: editar  d: borrar  Enter: detalle  x: exportar  r: refrescar"
             }
             Screen::TorneoDetail(_) => {
-                "g: fixture  r: resultado  a: equipos  f: finalizar  x: reporte  e: editar  d: borrar  Esc: volver"
+                "g: fixture  r: resultado  a: todos los equipos  i: elegir equipos  p: jugadores  f: finalizar  x: reporte  e: editar  d: borrar  Esc: volver"
             }
             Screen::Ultimos => "j/k: mover  Enter: abrir partido  r: refrescar  Esc: volver",
             Screen::TemporadasList => {

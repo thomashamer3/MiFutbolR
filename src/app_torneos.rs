@@ -3,8 +3,9 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::{App, ConfirmAction, Field, FieldKind, Form, Modal, Screen};
+use crate::app::{App, ConfirmAction, Eleccion, Field, FieldKind, Form, Modal, Screen};
 use crate::domain::models::FormMode;
+use crate::domain::reporte::Reporte;
 use crate::domain::torneos::{PartidoTorneoRow, TipoTorneo, Torneo};
 use crate::services::torneos_service;
 
@@ -174,6 +175,18 @@ impl App {
                     Err(error) => self.modal = Some(Modal::Error(error.to_string())),
                 }
             }
+            KeyCode::Char('i') => {
+                let nombres: Vec<&str> = ficha.equipos.iter().map(|e| e.nombre.as_str()).collect();
+                let mut equipos = Field::text(
+                    "equipos",
+                    "Equipos (separados por ;)",
+                    nombres.join("; "),
+                    4_000,
+                );
+                equipos.help = Some("Los que no existan se crean solo con el nombre.".to_string());
+                self.abrir_eleccion(Eleccion::EquiposTorneo(ficha.torneo.id), vec![equipos]);
+            }
+            KeyCode::Char('p') => self.abrir_jugador_torneo(ficha.torneo.id),
             KeyCode::Char('f') => {
                 self.modal = Some(Modal::confirm(
                     "Finalizar torneo",
@@ -291,11 +304,14 @@ impl App {
             .and_then(|valor| valor.trim().parse::<i64>().ok())
             .unwrap_or(0);
         match torneos_service::registrar_resultado(self.db.conn(), partido_id, local, visitante) {
-            Ok(()) => {
+            Ok(aviso) => {
                 self.form = None;
                 self.go_back();
                 self.refresh_torneo_detail()?;
-                self.status = "Resultado guardado".to_string();
+                self.status = match aviso {
+                    Some(aviso) => format!("Resultado guardado. {aviso}"),
+                    None => "Resultado guardado".to_string(),
+                };
             }
             Err(error) => {
                 self.form = Some(form);
@@ -303,6 +319,103 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Guarda qué equipos juegan el torneo.
+    pub(crate) fn fijar_equipos_torneo(
+        &mut self,
+        id: i64,
+        form: &Form,
+    ) -> Result<Option<Reporte>, String> {
+        let nombres: Vec<&str> = form.value("equipos").unwrap_or("").split(';').collect();
+        let creados = torneos_service::fijar_equipos(self.db.conn(), id, &nombres)
+            .map_err(|e| e.to_string())?;
+        self.status = format!("Equipos guardados ({creados} creados solo con el nombre)");
+        Ok(None)
+    }
+
+    /// Torneo → `p`: suma estadísticas a un jugador de los equipos inscritos.
+    fn abrir_jugador_torneo(&mut self, id: i64) {
+        let jugadores = match torneos_service::jugadores(self.db.conn(), id) {
+            Ok(jugadores) => jugadores,
+            Err(error) => {
+                self.modal = Some(Modal::Error(error.to_string()));
+                return;
+            }
+        };
+        let opciones: Vec<(String, String)> = jugadores
+            .iter()
+            .map(|j| {
+                (
+                    j.jugador_id.to_string(),
+                    format!(
+                        "{} ({}) · G{} A{} TA{} TR{} {}'",
+                        j.jugador,
+                        j.equipo,
+                        j.goles,
+                        j.asistencias,
+                        j.amarillas,
+                        j.rojas,
+                        j.minutos
+                    ),
+                )
+            })
+            .collect();
+        let Some((primero, _)) = opciones.first().cloned() else {
+            self.status = "Los equipos del torneo no tienen jugadores cargados".to_string();
+            return;
+        };
+        let sumar = |key: &'static str, label: &str| Field {
+            key,
+            label: label.to_string(),
+            value: "0".to_string(),
+            kind: FieldKind::Int {
+                min: -9_999,
+                max: 9_999,
+            },
+            required: true,
+            help: Some("Se suma al total; usa un negativo para corregir.".to_string()),
+        };
+        let campos = vec![
+            Field::select("jugador", "Jugador", primero, opciones),
+            sumar("goles", "Goles a sumar"),
+            sumar("asistencias", "Asistencias a sumar"),
+            sumar("amarillas", "Tarjetas amarillas a sumar"),
+            sumar("rojas", "Tarjetas rojas a sumar"),
+            sumar("minutos", "Minutos a sumar"),
+        ];
+        self.abrir_eleccion(Eleccion::JugadorTorneo(id), campos);
+    }
+
+    /// Suma lo cargado al total del jugador en el torneo.
+    pub(crate) fn sumar_jugador_torneo(
+        &mut self,
+        id: i64,
+        form: &Form,
+    ) -> Result<Option<Reporte>, String> {
+        let valor = |clave: &str| {
+            form.value(clave)
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .unwrap_or(0)
+        };
+        let jugador_id = valor("jugador");
+        let mut jugador = torneos_service::jugadores(self.db.conn(), id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|j| j.jugador_id == jugador_id)
+            .ok_or("El jugador ya no está en el torneo")?;
+        jugador.goles += valor("goles");
+        jugador.asistencias += valor("asistencias");
+        jugador.amarillas += valor("amarillas");
+        jugador.rojas += valor("rojas");
+        jugador.minutos += valor("minutos");
+        torneos_service::guardar_jugador(self.db.conn(), id, &jugador)
+            .map_err(|e| e.to_string())?;
+        self.status = format!(
+            "{}: {} gol(es) en el torneo",
+            jugador.jugador, jugador.goles
+        );
+        Ok(None)
     }
 }
 
@@ -315,10 +428,10 @@ fn torneo_form(torneo: Option<&Torneo>) -> Form {
             "tipo",
             "Tipo de torneo",
             tipo,
-            vec![
-                ("0".to_string(), "Solo ida".to_string()),
-                ("1".to_string(), "Ida y vuelta".to_string()),
-            ],
+            TipoTorneo::ALL
+                .iter()
+                .map(|t| (t.as_i64().to_string(), t.label().to_string()))
+                .collect(),
         ),
     ];
     Form::new("Torneo", campos)

@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::error::DbError;
 use crate::domain::torneos::{
-    HistorialEquipo, PartidoTorneoRow, StandingRow, TipoTorneo, Torneo, TorneoEquipo,
+    HistorialEquipo, JugadorTorneo, PartidoTorneoRow, StandingRow, TipoTorneo, Torneo, TorneoEquipo,
 };
 
 /// Lista los torneos.
@@ -100,6 +100,125 @@ pub fn asociar_todos(conn: &Connection, torneo_id: i64) -> Result<usize, DbError
     Ok(nuevos)
 }
 
+/// Deja en el torneo exactamente los equipos de `ids`. Devuelve `false`, sin
+/// cambiar nada, si alguno de los que saldrían ya jugó; los partidos pendientes
+/// de los que salen se borran.
+pub fn fijar_equipos(conn: &Connection, torneo_id: i64, ids: &[i64]) -> Result<bool, DbError> {
+    for equipo in equipos(conn, torneo_id)? {
+        if ids.contains(&equipo.id) {
+            continue;
+        }
+        let jugo: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM partido_torneo
+              WHERE torneo_id = ?1 AND ?2 IN (equipo1_id, equipo2_id) AND estado = 'Jugado')",
+            params![torneo_id, equipo.id],
+            |row| row.get(0),
+        )?;
+        if jugo {
+            return Ok(false);
+        }
+        conn.execute(
+            "DELETE FROM partido_torneo WHERE torneo_id = ?1 AND ?2 IN (equipo1_id, equipo2_id)",
+            params![torneo_id, equipo.id],
+        )?;
+        conn.execute(
+            "DELETE FROM equipo_torneo WHERE torneo_id = ?1 AND equipo_id = ?2",
+            params![torneo_id, equipo.id],
+        )?;
+    }
+    for id in ids {
+        conn.execute(
+            "INSERT OR IGNORE INTO equipo_torneo (torneo_id, equipo_id) VALUES (?1, ?2)",
+            params![torneo_id, id],
+        )?;
+    }
+    actualizar_cantidad(conn, torneo_id)?;
+    Ok(true)
+}
+
+/// Equipo con ese nombre sin distinguir mayúsculas: primero el que ya está en el
+/// torneo, después los activos.
+pub fn equipo_por_nombre(
+    conn: &Connection,
+    torneo_id: i64,
+    nombre: &str,
+) -> Result<Option<i64>, DbError> {
+    // `COLLATE NOCASE` solo entiende ASCII: «ÑUBLO» y «ñublo» se comparan aquí.
+    let buscado = nombre.to_lowercase();
+    let mut stmt = conn.prepare(
+        "SELECT e.id, e.nombre FROM equipo e
+           LEFT JOIN equipo_torneo et ON et.equipo_id = e.id AND et.torneo_id = ?1
+          ORDER BY et.torneo_id IS NULL, e.activa DESC, e.id",
+    )?;
+    let mut filas = stmt.query(params![torneo_id])?;
+    while let Some(fila) = filas.next()? {
+        if fila.get::<_, String>(1)?.trim().to_lowercase() == buscado {
+            return Ok(Some(fila.get(0)?));
+        }
+    }
+    Ok(None)
+}
+
+/// Crea un equipo solo con su nombre (`equipo_torneo_nombre` de C). Queda
+/// inactivo para que no entre en otros torneos ni en la simulación.
+pub fn crear_equipo_por_nombre(conn: &Connection, nombre: &str) -> Result<i64, DbError> {
+    conn.execute(
+        "INSERT INTO equipo (nombre, activa) VALUES (?1, 0)",
+        params![nombre],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Totales de los jugadores en el torneo, goleadores primero.
+pub fn jugadores(conn: &Connection, torneo_id: i64) -> Result<Vec<JugadorTorneo>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT j.id, j.nombre, e.nombre, IFNULL(tj.goles, 0), IFNULL(tj.asistencias, 0),
+                IFNULL(tj.amarillas, 0), IFNULL(tj.rojas, 0), IFNULL(tj.minutos, 0)
+           FROM jugador j
+           JOIN equipo e ON e.id = j.equipo_id
+           LEFT JOIN torneo_jugador tj ON tj.jugador_id = j.id AND tj.torneo_id = ?1
+          WHERE tj.torneo_id IS NOT NULL
+             OR j.equipo_id IN (SELECT equipo_id FROM equipo_torneo WHERE torneo_id = ?1)
+          ORDER BY 4 DESC, 5 DESC, j.nombre, j.id",
+    )?;
+    let filas = stmt.query_map(params![torneo_id], |row| {
+        Ok(JugadorTorneo {
+            jugador_id: row.get(0)?,
+            jugador: row.get(1)?,
+            equipo: row.get(2)?,
+            goles: row.get(3)?,
+            asistencias: row.get(4)?,
+            amarillas: row.get(5)?,
+            rojas: row.get(6)?,
+            minutos: row.get(7)?,
+        })
+    })?;
+    Ok(filas.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Guarda los totales de un jugador en el torneo.
+pub fn guardar_jugador(
+    conn: &Connection,
+    torneo_id: i64,
+    j: &JugadorTorneo,
+) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO torneo_jugador
+            (torneo_id, jugador_id, goles, asistencias, amarillas, rojas, minutos)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            torneo_id,
+            j.jugador_id,
+            j.goles,
+            j.asistencias,
+            j.amarillas,
+            j.rojas,
+            j.minutos
+        ],
+    )?;
+    Ok(())
+}
+
 /// Recalcula la cantidad de equipos del torneo.
 pub fn actualizar_cantidad(conn: &Connection, torneo_id: i64) -> Result<(), DbError> {
     conn.execute(
@@ -139,28 +258,71 @@ pub fn partidos(conn: &Connection, torneo_id: i64) -> Result<Vec<PartidoTorneoRo
     Ok(filas.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// Partido a crear: local, visitante y fase.
+pub type Cruce = (i64, i64, String);
+
 /// Reemplaza el fixture (borra el actual e inserta el nuevo) en una transacción.
 pub fn reemplazar_fixture(
     conn: &Connection,
     torneo_id: i64,
-    partidos: &[(i64, i64)],
+    partidos: &[Cruce],
+    fase: &str,
 ) -> Result<usize, DbError> {
     let tx = conn.unchecked_transaction()?;
-    tx.execute(
+    borrar_fixture(&tx, torneo_id)?;
+    agregar_partidos(&tx, torneo_id, partidos, fase)?;
+    tx.commit()?;
+    Ok(partidos.len())
+}
+
+/// Borra todos los partidos del torneo.
+pub fn borrar_fixture(conn: &Connection, torneo_id: i64) -> Result<(), DbError> {
+    conn.execute(
         "DELETE FROM partido_torneo WHERE torneo_id = ?1",
         params![torneo_id],
     )?;
-    {
-        let mut stmt = tx.prepare(
-            "INSERT INTO partido_torneo (torneo_id, equipo1_id, equipo2_id, estado, fase)
-             VALUES (?1, ?2, ?3, 'Pendiente', 'Fase de Grupos')",
-        )?;
-        for (local, visitante) in partidos {
-            stmt.execute(params![torneo_id, local, visitante])?;
-        }
+    Ok(())
+}
+
+/// Borra un partido del fixture.
+pub fn borrar_partido(conn: &Connection, id: i64) -> Result<(), DbError> {
+    conn.execute("DELETE FROM partido_torneo WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+/// Suma partidos pendientes al fixture y deja el torneo en `fase`.
+pub fn agregar_partidos(
+    conn: &Connection,
+    torneo_id: i64,
+    partidos: &[Cruce],
+    fase: &str,
+) -> Result<(), DbError> {
+    let mut stmt = conn.prepare(
+        "INSERT INTO partido_torneo (torneo_id, equipo1_id, equipo2_id, estado, fase)
+         VALUES (?1, ?2, ?3, 'Pendiente', ?4)",
+    )?;
+    for (local, visitante, fase) in partidos {
+        stmt.execute(params![torneo_id, local, visitante, fase])?;
     }
-    tx.commit()?;
-    Ok(partidos.len())
+    conn.execute(
+        "UPDATE torneo SET fase_actual = ?2 WHERE id = ?1",
+        params![torneo_id, fase],
+    )?;
+    Ok(())
+}
+
+/// Torneo al que pertenece un partido del fixture.
+pub fn torneo_de_partido(conn: &Connection, partido_id: i64) -> Result<i64, DbError> {
+    conn.query_row(
+        "SELECT torneo_id FROM partido_torneo WHERE id = ?1",
+        params![partido_id],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or(DbError::NotFound {
+        entidad: "partido_torneo",
+        id: partido_id,
+    })
 }
 
 /// Registra el resultado de un partido del fixture.
@@ -172,7 +334,8 @@ pub fn registrar_resultado(
 ) -> Result<(), DbError> {
     conn.execute(
         "UPDATE partido_torneo
-            SET goles_equipo1 = ?1, goles_equipo2 = ?2, estado = 'Jugado'
+            SET goles_equipo1 = ?1, goles_equipo2 = ?2, estado = 'Jugado',
+                fecha = COALESCE(fecha, date('now', 'localtime'))
           WHERE id = ?3",
         params![goles_local, goles_visitante, partido_id],
     )?;
@@ -229,6 +392,16 @@ pub fn finalizar(
             ],
         )?;
     }
+    tx.execute(
+        "UPDATE equipo_historial SET (mejor_goleador, goles_mejor_goleador) =
+            (SELECT j.nombre, tj.goles FROM torneo_jugador tj JOIN jugador j ON j.id = tj.jugador_id
+              WHERE tj.torneo_id = ?1 AND j.equipo_id = equipo_historial.equipo_id AND tj.goles > 0
+              ORDER BY tj.goles DESC, j.nombre LIMIT 1)
+          WHERE torneo_id = ?1 AND EXISTS
+            (SELECT 1 FROM torneo_jugador tj JOIN jugador j ON j.id = tj.jugador_id
+              WHERE tj.torneo_id = ?1 AND j.equipo_id = equipo_historial.equipo_id AND tj.goles > 0)",
+        params![torneo_id],
+    )?;
     tx.execute(
         "UPDATE torneo SET fase_actual = ?2 WHERE id = ?1",
         params![torneo_id, fase],

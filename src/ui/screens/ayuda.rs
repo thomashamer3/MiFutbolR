@@ -123,6 +123,10 @@ const ATAJOS_MODULOS: &[(&str, &str)] = &[
     ),
     ("u (Camisetas)", "Gráfico de uso: partidos por camiseta"),
     (
+        "i / p (Torneo)",
+        "Elegir los equipos por nombre / sumar goles, asistencias, tarjetas y minutos a un jugador",
+    ),
+    (
         "f / x (Torneo)",
         "Finalizar (historial de equipos) / reporte del torneo",
     ),

@@ -21,6 +21,8 @@ impl Eleccion {
             Self::GenerarReporte => "Estadísticas · reportes automáticos",
             Self::NuevaNotificacion => "Notificaciones · nueva",
             Self::InformeBienestar => "Bienestar · informe personal mensual (PDF)",
+            Self::EquiposTorneo(_) => "Torneo · equipos",
+            Self::JugadorTorneo(_) => "Torneo · estadísticas de jugadores",
         }
     }
 }
@@ -87,6 +89,8 @@ impl App {
             Eleccion::GenerarReporte => self.generar_reporte(&form),
             Eleccion::NuevaNotificacion => self.crear_notificacion(&form),
             Eleccion::InformeBienestar => self.informe_bienestar(&form),
+            Eleccion::EquiposTorneo(id) => self.fijar_equipos_torneo(id, &form),
+            Eleccion::JugadorTorneo(id) => self.sumar_jugador_torneo(id, &form),
         };
         match resultado {
             Ok(Some(reporte)) => {
@@ -97,6 +101,7 @@ impl App {
             Ok(None) => {
                 self.form = None;
                 self.stack.pop();
+                self.refresh_torneo_detail()?;
             }
             Err(error) => {
                 self.form = Some(form);
