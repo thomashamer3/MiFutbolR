@@ -2200,7 +2200,7 @@ impl App {
             }
             Screen::Quimica => "n: nueva dupla  e: editar  d: borrar  r: refrescar  Esc: volver",
             Screen::Comparador => {
-                "1/2: tipo  Tab: A/B  j/k: mover  Enter: comparar  r: recargar  Esc: volver"
+                "1-4: tipo  5: períodos  Tab: A/B  j/k: mover  Enter: comparar  r: recargar  Esc: volver"
             }
             Screen::TiendasList => {
                 "Enter: detalle  n: nueva  e: editar  d: borrar  r: refrescar  Esc: volver"

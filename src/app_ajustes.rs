@@ -115,7 +115,7 @@ impl App {
                     help: Some("Horas entre copias; 0 desactivadas".to_string()),
                     ..Field::text(
                         "copia_horas",
-                        "Copia programada (horas)",
+                        "Copia cada (horas)",
                         self.settings.copia_horas.to_string(),
                         4,
                     )

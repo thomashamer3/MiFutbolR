@@ -118,6 +118,16 @@ const SEMBRADAS: &[&str] = &[
     "ia_config",
 ];
 
+/// Tablas a las que nadie apunta por id: si el destino ya tiene filas propias, las
+/// de MiFutbolC se agregan con ids nuevos.
+const AGREGABLES: &[&str] = &[
+    "tienda",
+    "media",
+    "amigo",
+    "equipamiento_historial",
+    "notificacion",
+];
+
 /// Tablas de MiFutbolC que no entran en el aviso de «sin equivalente»: las trata
 /// otra función, o son datos que aquí se calculan o ajustes de su consola.
 const APARTE: &[&str] = &[
@@ -297,7 +307,7 @@ fn importar_adjunta(conn: &mut Connection) -> Result<ImportResumen, ImportError>
         if destino.is_empty() || origen.is_empty() {
             continue;
         }
-        let (columnas_destino, columnas_origen) = mapear(tabla, &destino, &origen);
+        let (mut columnas_destino, mut columnas_origen) = mapear(tabla, &destino, &origen);
         if columnas_destino.is_empty() {
             continue;
         }
@@ -311,6 +321,18 @@ fn importar_adjunta(conn: &mut Connection) -> Result<ImportResumen, ImportError>
             if filas_legacy > 0 {
                 tx.execute(&format!("DELETE FROM main.\"{tabla}\""), [])?;
             }
+        }
+        let con_datos: bool = tx.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM main.\"{tabla}\")"),
+            [],
+            |row| row.get(0),
+        )?;
+        if con_datos
+            && AGREGABLES.contains(tabla)
+            && let Some(indice) = columnas_destino.iter().position(|c| *c == "id")
+        {
+            columnas_destino.remove(indice);
+            columnas_origen.remove(indice);
         }
         let lista_destino = columnas_destino
             .iter()
@@ -339,7 +361,13 @@ fn importar_adjunta(conn: &mut Connection) -> Result<ImportResumen, ImportError>
         let sql = format!(
             "INSERT INTO main.\"{tabla}\" ({lista_destino}) SELECT {distinto} {lista_origen} FROM legacy.\"{tabla}\""
         );
-        tx.execute(&sql, [])?;
+        tx.execute(&sql, [])
+            .map_err(|error| match error.sqlite_error() {
+                Some(e) if con_datos && e.code == rusqlite::ErrorCode::ConstraintViolation => {
+                    ImportError::DestinoConDatos
+                }
+                _ => error.into(),
+            })?;
         let filas = tx.changes() as usize;
         resumen.tablas.push((tabla.to_string(), filas));
     }
@@ -1481,5 +1509,55 @@ mod tests {
             imagenes_ausentes(db.conn(), &destino).unwrap(),
             ["Imagenes/camiseta_2.jpg"]
         );
+    }
+
+    #[test]
+    fn los_datos_propios_del_destino_no_rompen_la_importacion() {
+        let dir = tempfile::tempdir().unwrap();
+        let origen = dir.path().join("c.db");
+        Connection::open(&origen)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE camiseta (id INTEGER PRIMARY KEY, nombre TEXT);
+                 CREATE TABLE partido (id INTEGER PRIMARY KEY, fecha_hora TEXT);
+                 CREATE TABLE tienda (id INTEGER PRIMARY KEY, nombre TEXT);
+                 CREATE TABLE amigo (id INTEGER PRIMARY KEY, nombre TEXT);
+                 CREATE TABLE torneo (id INTEGER PRIMARY KEY, nombre TEXT);
+                 INSERT INTO tienda VALUES (1, 'De C');
+                 INSERT INTO amigo VALUES (1, 'De C');
+                 INSERT INTO torneo VALUES (1, 'De C');",
+            )
+            .unwrap();
+        let nombres = |conn: &Connection, tabla: &str| -> Vec<String> {
+            conn.prepare(&format!("SELECT nombre FROM {tabla} ORDER BY id"))
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+
+        let mut db = Database::open_in_memory().unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO tienda (nombre) VALUES ('Mía'); INSERT INTO amigo (nombre) VALUES ('Mío');",
+            )
+            .unwrap();
+        importar(db.conn_mut(), &origen).unwrap();
+        assert_eq!(nombres(db.conn(), "tienda"), ["Mía", "De C"]);
+        assert_eq!(nombres(db.conn(), "amigo"), ["Mío", "De C"]);
+
+        // Un torneo propio sí choca (otras tablas apuntan a su id): se avisa y no cambia nada.
+        let mut db = Database::open_in_memory().unwrap();
+        db.conn()
+            .execute("INSERT INTO torneo (nombre) VALUES ('Mío')", [])
+            .unwrap();
+        let resultado = importar(db.conn_mut(), &origen);
+        assert!(
+            matches!(resultado, Err(ImportError::DestinoConDatos)),
+            "{resultado:?}"
+        );
+        assert_eq!(nombres(db.conn(), "torneo"), ["Mío"]);
+        assert!(nombres(db.conn(), "tienda").is_empty());
     }
 }

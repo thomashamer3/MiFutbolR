@@ -268,7 +268,10 @@ fn verify_password(password: &str, stored: &str) -> bool {
         return resto.split_once('$').is_some_and(|(salt, esperado)| {
             // Hasta el 2026-12-22 el importador guardaba así también los PBKDF2.
             if esperado.starts_with(PREFIJO_PBKDF2) {
-                return verify_password(password, &hash_mifutbolc(salt, esperado));
+                let convertido = hash_mifutbolc(salt, esperado);
+                // Uno truncado no se convierte: sin este control la llamada no terminaría.
+                return convertido.starts_with(PREFIJO_PBKDF2)
+                    && verify_password(password, &convertido);
             }
             iguales(&hash_c(password, salt), esperado)
         });
@@ -438,5 +441,13 @@ mod tests {
 
         let ana = crear(db.conn(), "Ana", None).unwrap();
         eliminar(db.conn(), ana.id, None).unwrap();
+    }
+
+    #[test]
+    fn un_pbkdf2_truncado_de_c_no_autentica_ni_desborda() {
+        let db = Database::open_in_memory().unwrap();
+        let hash = hash_mifutbolc("00ff", "pbkdf2-sha256$600000");
+        importar_cuenta(db.conn(), "Beto", &hash, true).unwrap();
+        assert!(autenticar(db.conn(), "Beto", Some("x")).is_err());
     }
 }
