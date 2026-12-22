@@ -21,7 +21,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(" Récords ")
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border))
+                        .title_style(colors.muted_style()),
                 )
                 .style(Style::default().fg(colors.muted)),
             lista,
@@ -51,7 +52,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
             Block::bordered()
                 .border_type(BorderType::Rounded)
                 .title(format!(" Récords · {} ", app.records.len()))
-                .border_style(Style::default().fg(colors.border)),
+                .border_style(Style::default().fg(colors.border))
+                .title_style(colors.muted_style()),
         )
         .row_highlight_style(
             Style::default()
@@ -76,7 +78,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                 Block::bordered()
                     .border_type(BorderType::Rounded)
                     .title(" Detalle ")
-                    .border_style(Style::default().fg(colors.border)),
+                    .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style()),
             )
             .wrap(Wrap { trim: true })
             .style(Style::default().fg(colors.fg)),

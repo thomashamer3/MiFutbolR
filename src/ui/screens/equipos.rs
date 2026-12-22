@@ -42,6 +42,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                     .border_type(BorderType::Rounded)
                     .title(title)
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })
@@ -235,6 +236,7 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
                     .border_type(BorderType::Rounded)
                     .title(format!(" Equipo · {} ", equipo.nombre))
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })
@@ -274,7 +276,8 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(" Formación ")
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border))
+                        .title_style(colors.muted_style()),
                 )
                 .style(Style::default().fg(colors.muted)),
             squad_area,
@@ -297,6 +300,7 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
             .border_type(BorderType::Rounded)
             .title(" Formación ")
             .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style())
             .style(Style::default().bg(colors.bg)),
     )
     .row_highlight_style(

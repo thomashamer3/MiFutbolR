@@ -4,6 +4,7 @@ use crate::domain::dates;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
+use ratatui::symbols::merge::MergeStrategy;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
@@ -77,31 +78,49 @@ fn draw_grilla(frame: &mut Frame, area: Rect, app: &App) {
     let dias = app.calendario.dias_del_mes();
     let hoy = dates::today();
 
-    let mut restricciones = vec![Constraint::Length(1)];
-    for _ in 0..6 {
-        restricciones.push(Constraint::Fill(1));
-    }
-    let filas = Layout::vertical(restricciones).split(area);
+    let semanas = (offset + dias).div_ceil(7) as usize;
+    let [cabecera, cuerpo] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    // Con cuadrícula cada semana ocupa al menos una línea de texto y una de borde.
+    let con_grilla = cuerpo.height as usize > semanas * 2;
+    let solape = if con_grilla { -1 } else { 0 };
+    let filas = Layout::vertical(vec![Constraint::Fill(1); semanas])
+        .spacing(solape)
+        .split(cuerpo);
+    let columnas_de = |fila: Rect| {
+        Layout::horizontal([Constraint::Fill(1); 7])
+            .spacing(solape)
+            .split(fila)
+    };
 
     let etiquetas: Vec<Line> = DIAS
         .iter()
         .map(|dia| {
             Line::from(Span::styled(
-                format!(" {dia:^6} "),
+                format!("{} {dia}", if con_grilla { " " } else { "" }),
                 Style::default()
                     .fg(colors.muted)
                     .add_modifier(Modifier::BOLD),
             ))
         })
         .collect();
-    let columnas = Layout::horizontal([Constraint::Ratio(1, 7); 7]).split(filas[0]);
+    let columnas = columnas_de(cabecera);
     for (indice, etiqueta) in etiquetas.into_iter().enumerate() {
         frame.render_widget(Paragraph::new(etiqueta), columnas[indice]);
     }
 
-    for semana in 0..6 {
-        let columnas = Layout::horizontal([Constraint::Ratio(1, 7); 7]).split(filas[semana + 1]);
+    for semana in 0..semanas {
+        let columnas = columnas_de(filas[semana]);
         for dia_semana in 0..7u32 {
+            let mut celda = columnas[dia_semana as usize];
+            if con_grilla {
+                let borde = Block::bordered()
+                    .border_style(Style::default().fg(colors.border))
+                    .merge_borders(MergeStrategy::Exact);
+                let interior = borde.inner(celda);
+                frame.render_widget(borde, celda);
+                celda = interior;
+            }
             let indice = semana as u32 * 7 + dia_semana;
             let Some(dia) = indice.checked_sub(offset).map(|d| d + 1) else {
                 continue;
@@ -144,18 +163,11 @@ fn draw_grilla(frame: &mut Frame, area: Rect, app: &App) {
             } else {
                 Style::default().fg(colors.fg)
             };
-            let texto = if columnas[dia_semana as usize].height <= 1 {
-                Line::from(Span::styled(format!(" {dia:>2}{marcas}"), estilo))
-            } else {
-                Line::from(vec![
-                    Span::styled(format!(" {dia:>2} "), estilo),
-                    Span::styled(marcas, Style::default().fg(colors.warning)),
-                ])
-            };
-            frame.render_widget(
-                Paragraph::new(texto).style(estilo),
-                columnas[dia_semana as usize],
-            );
+            let texto = Line::from(vec![
+                Span::styled(format!(" {dia:>2} "), estilo),
+                Span::styled(marcas, Style::default().fg(colors.warning)),
+            ]);
+            frame.render_widget(Paragraph::new(texto), celda);
         }
     }
 }
@@ -167,6 +179,7 @@ fn draw_panel(frame: &mut Frame, area: Rect, app: &App) {
         .border_type(BorderType::Rounded)
         .title(format!(" {} ", fecha.strftime("%d/%m/%Y")))
         .border_style(Style::default().fg(colors.border))
+        .title_style(colors.muted_style())
         .style(Style::default().bg(colors.bg));
     let interior = block.inner(area);
     frame.render_widget(block, area);

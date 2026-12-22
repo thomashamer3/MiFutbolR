@@ -112,7 +112,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(" Resultado ")
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border))
+                        .title_style(colors.muted_style()),
                 )
                 .style(Style::default().fg(colors.muted))
                 .wrap(Wrap { trim: true }),
@@ -134,7 +135,12 @@ fn draw_opciones(
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .title(format!(" {etiqueta} "))
-        .border_style(Style::default().fg(borde));
+        .border_style(Style::default().fg(borde))
+        .title_style(if activa {
+            colors.title_style()
+        } else {
+            colors.muted_style()
+        });
     if opciones.is_empty() {
         frame.render_widget(
             Paragraph::new("Sin opciones cargadas.")
@@ -187,10 +193,22 @@ fn draw_resultado(
                 Lado::B => "B >",
                 Lado::Empate => "=",
             };
+            let valor = |texto: &str, lado: Lado| {
+                let celda = Cell::from(texto.to_string());
+                if fila.mejor == lado {
+                    celda.style(
+                        Style::default()
+                            .fg(colors.success)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    celda
+                }
+            };
             Row::new(vec![
                 Cell::from(fila.metrica),
-                Cell::from(fila.a.clone()),
-                Cell::from(fila.b.clone()),
+                valor(&fila.a, Lado::A),
+                valor(&fila.b, Lado::B),
                 Cell::from(mejor),
             ])
             .style(if matches!(fila.mejor, Lado::Empate) {
@@ -203,7 +221,7 @@ fn draw_resultado(
     let tabla = Table::new(
         filas,
         [
-            Constraint::Min(26),
+            Constraint::Length(30),
             Constraint::Length(18),
             Constraint::Length(18),
             Constraint::Length(6),
@@ -227,7 +245,8 @@ fn draw_resultado(
         Block::bordered()
             .border_type(BorderType::Rounded)
             .title(" Resultado ")
-            .border_style(Style::default().fg(colors.border)),
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style()),
     );
     frame.render_widget(tabla, area);
 }

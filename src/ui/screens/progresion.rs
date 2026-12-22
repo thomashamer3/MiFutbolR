@@ -19,7 +19,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(" Progresión ")
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border)).title_style(colors.muted_style()),
                 )
                 .style(Style::default().fg(colors.muted))
                 .wrap(Wrap { trim: true }),
@@ -76,7 +76,8 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         Block::bordered()
             .border_type(BorderType::Rounded)
             .title(format!(" Progresión · {} ", app.progresion.len()))
-            .border_style(Style::default().fg(colors.border)),
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style()),
     )
     .row_highlight_style(
         Style::default()
@@ -98,7 +99,8 @@ pub fn draw_planes(frame: &mut Frame, area: Rect, app: &mut App) {
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(" Planes ")
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border))
+                        .title_style(colors.muted_style()),
                 )
                 .style(Style::default().fg(colors.muted)),
             area,
@@ -137,7 +139,8 @@ pub fn draw_planes(frame: &mut Frame, area: Rect, app: &mut App) {
         Block::bordered()
             .border_type(BorderType::Rounded)
             .title(format!(" Planes · {} ", app.planes.len()))
-            .border_style(Style::default().fg(colors.border)),
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style()),
     )
     .row_highlight_style(
         Style::default()

@@ -43,6 +43,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                     .border_type(BorderType::Rounded)
                     .title(title)
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })
@@ -167,7 +168,7 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
     let mut push = |label: &str, value: &str| {
         if !value.trim().is_empty() {
             lines.push(Line::from(vec![
-                Span::styled(format!("{label:<22}"), Style::default().fg(colors.muted)),
+                Span::styled(format!("{label:<21} "), Style::default().fg(colors.muted)),
                 Span::styled(value.to_string(), Style::default().fg(colors.fg)),
             ]));
         }
@@ -280,6 +281,7 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
                     .border_type(BorderType::Rounded)
                     .title(format!(" Cancha · {} ", cancha.nombre))
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })

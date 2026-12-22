@@ -46,7 +46,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             .block(
                 Block::bordered().border_type(BorderType::Rounded)
                     .title(title)
-                    .border_style(Style::default().fg(colors.border))
+                    .border_style(Style::default().fg(colors.border)).title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })
@@ -122,7 +122,10 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                     ("Partido", row.partido.clone()),
                 ] {
                     lineas.push(Line::from(vec![
-                        Span::styled(format!("{etiqueta:<14}"), Style::default().fg(colors.muted)),
+                        Span::styled(
+                            format!("{etiqueta:<13} "),
+                            Style::default().fg(colors.muted),
+                        ),
                         Span::styled(valor, Style::default().fg(colors.fg)),
                     ]));
                 }
@@ -180,7 +183,7 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, id: i64) {
             return;
         }
         lines.push(Line::from(vec![
-            Span::styled(format!("{label:<16}"), Style::default().fg(colors.muted)),
+            Span::styled(format!("{label:<15} "), Style::default().fg(colors.muted)),
             Span::styled(value.to_string(), Style::default().fg(colors.fg)),
         ]));
     };
@@ -216,6 +219,7 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, id: i64) {
                         crate::domain::dates::display_datetime(lesion.fecha)
                     ))
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })

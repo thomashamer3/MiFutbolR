@@ -52,6 +52,7 @@ pub fn panel(
                     .border_type(BorderType::Rounded)
                     .title(format!(" {titulo} "))
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })
@@ -67,7 +68,10 @@ pub fn kv_lineas(colors: &Palette, pares: &[(&str, String)]) -> Vec<Line<'static
         .iter()
         .map(|(etiqueta, valor)| {
             Line::from(vec![
-                Span::styled(format!("{etiqueta:<14}"), Style::default().fg(colors.muted)),
+                Span::styled(
+                    format!("{etiqueta:<13} "),
+                    Style::default().fg(colors.muted),
+                ),
                 Span::styled(valor.clone(), Style::default().fg(colors.fg)),
             ])
         })

@@ -335,3 +335,51 @@ fn resumen_mensual_de_la_temporada_y_exportar_un_modulo() {
     let archivos = std::fs::read_dir(&app.paths.export_dir).unwrap().count();
     assert_eq!(archivos, 4);
 }
+
+#[test]
+fn la_interfaz_muestra_pestana_activa_resultado_y_base_corta() {
+    let (mut app, _dir) = test_app();
+    cargar_partidos(&app, &["2024-05-01 20:00:00".to_string()]);
+    app.db
+        .conn()
+        .execute(
+            "UPDATE partido SET resultado = 1, rendimiento_general = 7, cansancio = 10",
+            [],
+        )
+        .unwrap();
+
+    abrir_opcion(&mut app, Module::Partidos);
+    let texto = render_con(&mut app, 80, 24);
+    assert!(texto.contains("Victoria"), "{texto}");
+    let archivo = app.paths.db_file.clone();
+    assert!(texto.contains("BD: mifutbol.db"), "{texto}");
+    assert!(!texto.contains(&archivo.parent().unwrap().display().to_string()));
+
+    press(&mut app, KeyCode::Enter);
+    for ancho in [80, 120] {
+        let texto = render_con(&mut app, ancho, 50);
+        assert!(texto.contains("7  ███████░░░"), "{texto}");
+        assert!(texto.contains("10 ██████████"), "{texto}");
+        assert!(texto.contains("Finanzas"), "{texto}");
+    }
+
+    let (mut app, _dir) = test_app();
+    abrir_opcion(&mut app, Module::Ajustes);
+    let texto = render_con(&mut app, 80, 30);
+    assert!(
+        texto.contains("‹") && texto.contains("│ Ajustes"),
+        "{texto}"
+    );
+    assert!(
+        texto.contains("Buscar actualizaciones al iniciar "),
+        "{texto}"
+    );
+
+    let (mut app, _dir) = test_app();
+    abrir_opcion(&mut app, Module::Calendario);
+    assert!(render_con(&mut app, 120, 34).contains("┼"));
+    assert!(
+        !render_con(&mut app, 120, 12).contains("┼"),
+        "sin alto no hay cuadrícula"
+    );
+}

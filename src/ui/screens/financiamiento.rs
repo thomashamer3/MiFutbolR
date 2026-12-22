@@ -25,6 +25,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         .border_type(BorderType::Rounded)
         .title(" Resumen financiero ")
         .border_style(Style::default().fg(colors.border))
+        .title_style(colors.muted_style())
         .style(Style::default().bg(colors.bg));
     let interior = bloque.inner(summary_area);
     frame.render_widget(bloque, summary_area);
@@ -157,7 +158,8 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(" Gastos por categoría ")
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border))
+                        .title_style(colors.muted_style()),
                 );
             frame.render_widget(chart, derecha);
         }
@@ -181,6 +183,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         .border_type(BorderType::Rounded)
         .title(" Movimientos ")
         .border_style(Style::default().fg(colors.border))
+        .title_style(colors.muted_style())
         .style(Style::default().bg(colors.bg));
 
     if app.transacciones.is_empty() {
@@ -260,7 +263,10 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             lineas.push(Line::from(""));
             let mut push = |etiqueta: &str, valor: String| {
                 lineas.push(Line::from(vec![
-                    Span::styled(format!("{etiqueta:<14}"), Style::default().fg(colors.muted)),
+                    Span::styled(
+                        format!("{etiqueta:<13} "),
+                        Style::default().fg(colors.muted),
+                    ),
                     Span::styled(valor, Style::default().fg(colors.fg)),
                 ]));
             };

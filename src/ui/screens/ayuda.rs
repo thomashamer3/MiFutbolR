@@ -179,7 +179,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     ))];
     let fila = |(key, action): &(&str, &'static str)| {
         Line::from(vec![
-            Span::styled(format!("  {key:<16}"), Style::default().fg(colors.warning)),
+            Span::styled(format!("  {key:<15} "), Style::default().fg(colors.warning)),
             Span::styled(*action, Style::default().fg(colors.fg)),
         ])
     };
@@ -208,6 +208,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .border_type(BorderType::Rounded)
         .title(" Ayuda ")
         .border_style(Style::default().fg(colors.border))
+        .title_style(colors.muted_style())
         .style(Style::default().bg(colors.bg));
     frame.render_widget(
         Paragraph::new(lines).block(block).wrap(Wrap { trim: true }),

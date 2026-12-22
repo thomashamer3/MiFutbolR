@@ -16,7 +16,7 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 - S8. Tiendas: "11 campos, como dirección, WhatsApp, email y rating".
 - S9. Exportar: "Exportación separada de varios módulos, como carrera o calendario".
 - S10. Ajustes: "Color de acento, reparar la base, backup por intervalo, instalar actualizaciones".
-- S11. Mejoras visuales: solo se proponen; el usuario acepta o rechaza cada una.
+- S11. Mejoras visuales (aceptadas todas, ver L9): 1 títulos de paneles legibles; 2 pestaña activa siempre visible; 3 calendario con cuadrícula, días alineados y solo el número elegido resaltado; 4 ficha de partido en dos columnas con barras de rendimiento, cansancio y ánimo; 5 comparador con el ganador en verde y columnas juntas; 6 etiquetas largas separadas del valor; 7 resultado visible con 80 columnas; 8 nombre de la base en vez de la ruta.
 
 ## Tasks
 
@@ -31,6 +31,7 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 - [x] T9 (S6) Resumen mensual. Ruta: inline. Riesgo: ninguno. Corrige además el listado de temporadas con descripción nula.
 - [x] T10 (S9) Exportar por módulo. Ruta: inline. Riesgo: ninguno.
 - [x] T11 (S1-S10) README y cierre. Ruta: inline. Prueba: nextest 423/423, clippy y fmt limpios, verificación independiente con sus dos bloqueadores resueltos.
+- [x] T12 (S11) Mejoras visuales. Ruta: inline. Riesgo: ninguno (solo presentación). Prueba: nextest 425/425, clippy limpio y capturas revisadas a 80 y 120 columnas.
 
 ## Log
 
@@ -42,3 +43,4 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 - L6 (2026-12-22) Verificación independiente sobre `f3fb823`: S1 y S3-S10 cumplidos; dos bloqueadores, corregidos con prueba de regresión: B1, importar fallaba si el destino ya tenía tiendas, amigos o notificaciones propias (ahora se agregan con id nuevo; los choques que no se pueden resolver avisan "ya tiene datos"); B2, un PBKDF2 truncado desbordaba la pila al iniciar sesión.
 - L7 Límite conocido: deshacer el borrado de un jugador no recupera sus estadísticas de torneo (como ya pasaba con la inscripción de un equipo en torneos).
 - L8 (2026-12-22) Segundo control sobre `7acda87`: B1 y B2 resueltos, sin regresiones. Pendiente del usuario: revisión nativa y mejoras visuales (S11).
+- L9 (2026-12-22) Respuesta del usuario a las ocho propuestas: "Todas". La ruta completa de la base queda en Ajustes → Ctrl+F.

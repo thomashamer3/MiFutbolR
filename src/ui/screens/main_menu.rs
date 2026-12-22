@@ -244,7 +244,8 @@ fn draw_hoy(frame: &mut Frame, area: Rect, app: &App, colors: &crate::ui::theme:
     for (indice, (titulo, texto)) in tarjetas_texto.into_iter().enumerate() {
         let bloque = colors
             .panel(titulo)
-            .border_style(Style::default().fg(colors.border));
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style());
         frame.render_widget(
             Paragraph::new(texto)
                 .block(bloque)

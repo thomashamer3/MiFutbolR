@@ -1718,10 +1718,7 @@ impl App {
         let settings = db.settings()?;
         let mut menu_state = ListState::default();
         menu_state.select(Some(0));
-        let status = match db.path() {
-            Some(path) => format!("BD: {}", path.display()),
-            None => "BD: en memoria".to_string(),
-        };
+        let status = "Listo".to_string();
         let inicio = inicio_service::resumen(db.conn()).unwrap_or_default();
         let no_leidas = notificacion_service::no_leidas(db.conn()).unwrap_or(0);
         let tutorial_completado =

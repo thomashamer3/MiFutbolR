@@ -37,6 +37,7 @@ impl Palette {
         Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(self.border))
+            .title_style(self.muted_style())
             .title(title)
             .padding(Padding::horizontal(1))
             .style(Style::default().bg(self.bg))

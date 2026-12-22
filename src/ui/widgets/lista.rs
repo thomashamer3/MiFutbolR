@@ -34,6 +34,7 @@ pub fn render_tabla(
                 .border_type(BorderType::Rounded)
                 .title(titulo.into())
                 .border_style(Style::default().fg(colors.border))
+                .title_style(colors.muted_style())
                 .style(Style::default().bg(colors.bg)),
         )
         .column_spacing(1)
@@ -88,6 +89,7 @@ pub fn render_vacio(
                     .border_type(BorderType::Rounded)
                     .title(titulo.into())
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })

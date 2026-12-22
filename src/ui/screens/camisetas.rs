@@ -45,7 +45,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             .block(
                 Block::bordered().border_type(BorderType::Rounded)
                     .title(title)
-                    .border_style(Style::default().fg(colors.border))
+                    .border_style(Style::default().fg(colors.border)).title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })
@@ -142,7 +142,10 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             lineas.push(Line::from(""));
             let mut push = |etiqueta: &str, valor: String| {
                 lineas.push(Line::from(vec![
-                    Span::styled(format!("{etiqueta:<14}"), Style::default().fg(colors.muted)),
+                    Span::styled(
+                        format!("{etiqueta:<13} "),
+                        Style::default().fg(colors.muted),
+                    ),
                     Span::styled(valor, Style::default().fg(colors.fg)),
                 ]));
             };
@@ -204,7 +207,7 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
     let mut push = |label: &str, value: &str| {
         if !value.trim().is_empty() {
             lines.push(Line::from(vec![
-                Span::styled(format!("{label:<18}"), Style::default().fg(colors.muted)),
+                Span::styled(format!("{label:<17} "), Style::default().fg(colors.muted)),
                 Span::styled(value.to_string(), Style::default().fg(colors.fg)),
             ]));
         }
@@ -299,6 +302,7 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, id: i64) {
         .border_type(BorderType::Rounded)
         .title(format!(" Camiseta · {} ", camiseta.nombre))
         .border_style(Style::default().fg(colors.border))
+        .title_style(colors.muted_style())
         .style(Style::default().bg(colors.bg));
     let [_, body] = Layout::vertical([Constraint::Length(0), Constraint::Min(0)]).areas(texto_area);
     frame.render_widget(

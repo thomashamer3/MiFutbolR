@@ -21,13 +21,7 @@ impl App {
     pub fn open_ajustes_form(&mut self) -> Result<()> {
         self.form = Some(self.ajustes_form());
         self.push_screen(Screen::AjustesForm);
-        self.status = format!(
-            "BD: {}",
-            self.db.path().map_or_else(
-                || "en memoria".to_string(),
-                |path| path.display().to_string(),
-            )
-        );
+        self.status = "Ajustes".to_string();
         Ok(())
     }
 

@@ -118,6 +118,7 @@ pub fn dibujar(
         .border_type(ratatui::widgets::BorderType::Rounded)
         .title(" Imagen ")
         .border_style(Style::default().fg(colors.border))
+        .title_style(colors.muted_style())
         .style(Style::default().bg(colors.bg));
     let interior = bloque.inner(area);
     frame.render_widget(bloque, area);

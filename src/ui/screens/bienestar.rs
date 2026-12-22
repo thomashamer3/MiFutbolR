@@ -107,7 +107,7 @@ pub fn draw_asistente(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let etiqueta =
-        |texto: &str| Span::styled(format!("{texto:<16}"), Style::default().fg(colors.muted));
+        |texto: &str| Span::styled(format!("{texto:<15} "), Style::default().fg(colors.muted));
     let nivel = ["Baja", "Moderada", "Alta"][usize::from(asistente.nivel.min(2))];
     let riesgo_color = if asistente.riesgo >= 70 {
         colors.error

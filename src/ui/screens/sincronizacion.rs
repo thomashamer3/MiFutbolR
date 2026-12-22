@@ -53,7 +53,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let cfg = &estado.config;
     let fila = |etiqueta: &str, valor: String| {
         Line::from(vec![
-            Span::styled(format!("{etiqueta:<13}"), Style::default().fg(colors.muted)),
+            Span::styled(
+                format!("{etiqueta:<12} "),
+                Style::default().fg(colors.muted),
+            ),
             Span::styled(valor, Style::default().fg(colors.fg)),
         ])
     };

@@ -44,6 +44,7 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &mut App) {
                 .border_type(BorderType::Rounded)
                 .title(" Carrera futbolística ")
                 .border_style(Style::default().fg(colors.border))
+                .title_style(colors.muted_style())
                 .style(Style::default().bg(colors.bg)),
         )
         .highlight_style(
@@ -76,7 +77,10 @@ pub fn draw_menu(frame: &mut Frame, area: Rect, app: &mut App) {
                 ("Mejor racha", resumen.mejor_racha.to_string()),
             ] {
                 lineas.push(Line::from(vec![
-                    Span::styled(format!("{etiqueta:<14}"), Style::default().fg(colors.muted)),
+                    Span::styled(
+                        format!("{etiqueta:<13} "),
+                        Style::default().fg(colors.muted),
+                    ),
                     Span::styled(valor, Style::default().fg(colors.fg)),
                 ]));
             }
@@ -190,6 +194,7 @@ pub fn draw_hitos(frame: &mut Frame, area: Rect, app: &mut App) {
         .border_type(BorderType::Rounded)
         .title(" Hitos de carrera ")
         .border_style(Style::default().fg(colors.border))
+        .title_style(colors.muted_style())
         .style(Style::default().bg(colors.bg));
     if app.carrera_hitos.is_empty() {
         frame.render_widget(
@@ -429,6 +434,7 @@ fn render_texto(
                     .border_type(BorderType::Rounded)
                     .title(titulo.to_string())
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })
@@ -455,7 +461,10 @@ fn render_texto(
 
 fn linea(lines: &mut Vec<Line<'static>>, colors: &Palette, etiqueta: &str, valor: &str) {
     lines.push(Line::from(vec![
-        Span::styled(format!("{etiqueta:<24}"), Style::default().fg(colors.muted)),
+        Span::styled(
+            format!("{etiqueta:<23} "),
+            Style::default().fg(colors.muted),
+        ),
         Span::styled(valor.to_string(), Style::default().fg(colors.fg)),
     ]));
 }

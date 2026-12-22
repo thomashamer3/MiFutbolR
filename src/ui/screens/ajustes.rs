@@ -60,6 +60,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                     .border_type(BorderType::Rounded)
                     .title(" Vista previa del tema ")
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             ),
             preview,

@@ -29,7 +29,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     };
     let dato = |etiqueta: &str, valor: String| {
         Line::from(vec![
-            Span::styled(format!("{etiqueta:<20}"), Style::default().fg(colors.muted)),
+            Span::styled(
+                format!("{etiqueta:<19} "),
+                Style::default().fg(colors.muted),
+            ),
             Span::raw(valor),
         ])
     };

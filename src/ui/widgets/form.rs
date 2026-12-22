@@ -43,11 +43,18 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, form: &Form) {
     };
 
     let total = form.fields.len();
+    let ancho = form
+        .fields
+        .iter()
+        .map(|field| field.label.chars().count() + 1)
+        .max()
+        .unwrap_or(0)
+        .max(22);
     let lineas = form
         .fields
         .iter()
         .enumerate()
-        .map(|(index, field)| linea_campo(field, index == form.focus, &colors))
+        .map(|(index, field)| linea_campo(field, ancho, index == form.focus, &colors))
         .collect::<Vec<_>>();
 
     frame.render_widget(
@@ -96,10 +103,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, form: &Form) {
     );
 }
 
-fn linea_campo(field: &Field, focused: bool, colors: &Palette) -> Line<'static> {
+fn linea_campo(field: &Field, ancho: usize, focused: bool, colors: &Palette) -> Line<'static> {
     let marker = if focused { "▶" } else { " " };
     let icono = kind_icon(&field.kind);
-    let etiqueta = format!("{icono} {:<22}", field.label);
+    let etiqueta = format!("{icono:<2} {:<ancho$}", field.label);
 
     let estilo_etiqueta = if focused {
         Style::default()

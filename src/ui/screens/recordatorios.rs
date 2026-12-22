@@ -27,7 +27,8 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                 Block::bordered()
                     .border_type(BorderType::Rounded)
                     .title(" Recordatorios ")
-                    .border_style(Style::default().fg(colors.border)),
+                    .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style()),
             )
             .style(Style::default().fg(colors.muted))
             .wrap(Wrap { trim: true }),
@@ -91,7 +92,8 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                 Some(tema) => format!(" Recordatorios · {tema} · {} ", app.recordatorios.len()),
                 None => format!(" Recordatorios · {} ", app.recordatorios.len()),
             })
-            .border_style(Style::default().fg(colors.border)),
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style()),
     )
     .row_highlight_style(
         Style::default()
@@ -113,7 +115,8 @@ pub fn draw_agenda(frame: &mut Frame, area: Rect, app: &mut App) {
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(" Agenda ")
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border))
+                        .title_style(colors.muted_style()),
                 )
                 .style(Style::default().fg(colors.muted)),
             area,
@@ -153,7 +156,8 @@ pub fn draw_agenda(frame: &mut Frame, area: Rect, app: &mut App) {
         Block::bordered()
             .border_type(BorderType::Rounded)
             .title(format!(" Agenda · {} ", app.agenda.len()))
-            .border_style(Style::default().fg(colors.border)),
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style()),
     )
     .row_highlight_style(
         Style::default()

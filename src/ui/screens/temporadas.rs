@@ -20,7 +20,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(" Temporadas ")
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border)).title_style(colors.muted_style()),
                 )
                 .style(Style::default().fg(colors.muted))
                 .wrap(Wrap { trim: true }),
@@ -213,7 +213,8 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App) {
                 Block::bordered()
                     .border_type(BorderType::Rounded)
                     .title(" Temporada ")
-                    .border_style(Style::default().fg(colors.border)),
+                    .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style()),
             )
             .wrap(Wrap { trim: false })
             .scroll((app.temporada_scroll, 0))

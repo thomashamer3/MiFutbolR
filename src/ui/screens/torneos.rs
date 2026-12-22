@@ -21,7 +21,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(" Torneos ")
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border)).title_style(colors.muted_style()),
                 )
                 .style(Style::default().fg(colors.muted))
                 .wrap(Wrap { trim: true }),
@@ -63,7 +63,8 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         Block::bordered()
             .border_type(BorderType::Rounded)
             .title(format!(" Torneos · {} ", app.torneos.len()))
-            .border_style(Style::default().fg(colors.border)),
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style()),
     )
     .row_highlight_style(
         Style::default()
@@ -133,7 +134,8 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App) {
         Paragraph::new(lineas).block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(colors.border)),
+                .border_style(Style::default().fg(colors.border))
+                .title_style(colors.muted_style()),
         ),
         cabecera,
     );
@@ -166,7 +168,7 @@ fn draw_fixture(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
                     .title(" Fixture ")
-                    .border_style(Style::default().fg(colors.border)),
+                    .border_style(Style::default().fg(colors.border)).title_style(colors.muted_style()),
             )
             .style(Style::default().fg(colors.muted))
             .wrap(Wrap { trim: true }),
@@ -226,7 +228,8 @@ fn draw_fixture(
         Block::bordered()
             .border_type(BorderType::Rounded)
             .title(" Fixture ")
-            .border_style(Style::default().fg(colors.border)),
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style()),
     )
     .row_highlight_style(
         Style::default()
@@ -300,7 +303,8 @@ fn draw_tabla(
         Block::bordered()
             .border_type(BorderType::Rounded)
             .title(" Tabla ")
-            .border_style(Style::default().fg(colors.border)),
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style()),
     );
     frame.render_widget(tabla, area);
 }

@@ -21,7 +21,8 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                 Block::bordered()
                     .border_type(BorderType::Rounded)
                     .title(" Multimedia ")
-                    .border_style(Style::default().fg(colors.border)),
+                    .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style()),
             )
             .style(Style::default().fg(colors.muted))
             .wrap(Wrap { trim: true }),
@@ -67,7 +68,8 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         Block::bordered()
             .border_type(BorderType::Rounded)
             .title(format!(" Multimedia · {filtro} · {} ", app.media.len()))
-            .border_style(Style::default().fg(colors.border)),
+            .border_style(Style::default().fg(colors.border))
+            .title_style(colors.muted_style()),
     )
     .row_highlight_style(
         Style::default()

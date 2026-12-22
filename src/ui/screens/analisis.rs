@@ -22,7 +22,10 @@ fn titulo(colors: &Palette, texto: &str) -> Line<'static> {
 
 fn dato(colors: &Palette, etiqueta: &str, valor: String) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("{etiqueta:<26}"), Style::default().fg(colors.muted)),
+        Span::styled(
+            format!("{etiqueta:<25} "),
+            Style::default().fg(colors.muted),
+        ),
         Span::styled(valor, Style::default().fg(colors.fg)),
     ])
 }

@@ -47,6 +47,7 @@ pub fn draw_hub(frame: &mut Frame, area: Rect, app: &mut App) {
                 .border_type(BorderType::Rounded)
                 .title(" Estadísticas ")
                 .border_style(Style::default().fg(colors.border))
+                .title_style(colors.muted_style())
                 .style(Style::default().bg(colors.bg)),
         )
         .highlight_style(
@@ -65,7 +66,10 @@ pub fn draw_hub(frame: &mut Frame, area: Rect, app: &mut App) {
             let g = &estadisticas.generales;
             let mut push = |etiqueta: &str, valor: String| {
                 lineas.push(Line::from(vec![
-                    Span::styled(format!("{etiqueta:<18}"), Style::default().fg(colors.muted)),
+                    Span::styled(
+                        format!("{etiqueta:<17} "),
+                        Style::default().fg(colors.muted),
+                    ),
                     Span::styled(valor, Style::default().fg(colors.fg)),
                 ]));
             };
@@ -133,7 +137,8 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, kind: EstadisticaKi
                     Block::bordered()
                         .border_type(BorderType::Rounded)
                         .title(format!(" {} ", kind.label()))
-                        .border_style(Style::default().fg(colors.border)),
+                        .border_style(Style::default().fg(colors.border))
+                        .title_style(colors.muted_style()),
                 )
                 .wrap(Wrap { trim: true })
                 .style(Style::default().fg(colors.muted)),
@@ -188,6 +193,7 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, kind: EstadisticaKi
                     .border_type(BorderType::Rounded)
                     .title(format!(" {} ", kind.label()))
                     .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })
@@ -226,7 +232,8 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, kind: EstadisticaKi
                 Block::bordered()
                     .border_type(BorderType::Rounded)
                     .title(" Tendencia de rendimiento ")
-                    .border_style(Style::default().fg(colors.border)),
+                    .border_style(Style::default().fg(colors.border))
+                    .title_style(colors.muted_style()),
             );
         frame.render_widget(sparkline, spark_area);
     }
@@ -304,7 +311,8 @@ fn dibujar_barras(
             Block::bordered()
                 .border_type(BorderType::Rounded)
                 .title(format!(" {titulo} "))
-                .border_style(Style::default().fg(colors.border)),
+                .border_style(Style::default().fg(colors.border))
+                .title_style(colors.muted_style()),
         );
     frame.render_widget(chart, area);
 }
@@ -591,7 +599,10 @@ fn encabezado(lines: &mut Vec<Line<'static>>, colors: &Palette, titulo: &str) {
 
 fn linea(lines: &mut Vec<Line<'static>>, colors: &Palette, etiqueta: &str, valor: &str) {
     lines.push(Line::from(vec![
-        Span::styled(format!("{etiqueta:<26}"), Style::default().fg(colors.muted)),
+        Span::styled(
+            format!("{etiqueta:<30} "),
+            Style::default().fg(colors.muted),
+        ),
         Span::styled(valor.to_string(), Style::default().fg(colors.fg)),
     ]));
 }

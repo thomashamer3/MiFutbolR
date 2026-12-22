@@ -28,9 +28,10 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
         Constraint::Min(12),
         Constraint::Min(12),
         Constraint::Min(10),
-        Constraint::Length(3),
-        Constraint::Length(3),
-        Constraint::Length(10),
+        Constraint::Length(2),
+        Constraint::Length(2),
+        // Con estos anchos el resultado se ve también en 80 columnas.
+        Constraint::Length(8),
         Constraint::Length(11),
         Constraint::Length(12),
         Constraint::Length(2),
@@ -49,7 +50,7 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
             .block(
                 Block::bordered().border_type(BorderType::Rounded)
                     .title(title)
-                    .border_style(Style::default().fg(colors.border))
+                    .border_style(Style::default().fg(colors.border)).title_style(colors.muted_style())
                     .style(Style::default().bg(colors.bg)),
             )
             .wrap(Wrap { trim: true })
@@ -138,7 +139,10 @@ pub fn draw_list(frame: &mut Frame, area: Rect, app: &mut App) {
                 lineas.push(Line::from(""));
                 let mut push = |etiqueta: &str, valor: String| {
                     lineas.push(Line::from(vec![
-                        Span::styled(format!("{etiqueta:<14}"), Style::default().fg(colors.muted)),
+                        Span::styled(
+                            format!("{etiqueta:<13} "),
+                            Style::default().fg(colors.muted),
+                        ),
                         Span::styled(valor, Style::default().fg(colors.fg)),
                     ]));
                 };
@@ -298,25 +302,15 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, id: i64) {
     push_line(&mut lines, &colors, "Arbitraje", &partido.arbitraje);
     push_line(&mut lines, &colors, "Tarjeta", partido.tarjeta.label());
 
+    let corte = lines.len();
     push_heading(&mut lines, &colors, "Métricas");
-    push_line(
-        &mut lines,
-        &colors,
-        "Rendimiento",
-        &partido.rendimiento_general.to_string(),
-    );
-    push_line(
-        &mut lines,
-        &colors,
-        "Cansancio",
-        &partido.cansancio.to_string(),
-    );
-    push_line(
-        &mut lines,
-        &colors,
-        "Estado de ánimo",
-        &partido.estado_animo.to_string(),
-    );
+    for (etiqueta, valor, color) in [
+        ("Rendimiento", partido.rendimiento_general, colors.accent),
+        ("Cansancio", partido.cansancio, colors.warning),
+        ("Estado de ánimo", partido.estado_animo, colors.success),
+    ] {
+        push_barra(&mut lines, &colors, etiqueta, valor, color);
+    }
     push_line(
         &mut lines,
         &colors,
@@ -384,22 +378,50 @@ pub fn draw_detail(frame: &mut Frame, area: Rect, app: &App, id: i64) {
         );
     }
 
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(
-                Block::bordered()
-                    .border_type(BorderType::Rounded)
-                    .title(format!(
-                        " Partido · {} ",
-                        crate::domain::dates::display_datetime(partido.fecha_hora)
-                    ))
-                    .border_style(Style::default().fg(colors.border))
-                    .style(Style::default().bg(colors.bg)),
-            )
-            .wrap(Wrap { trim: true })
-            .style(Style::default().bg(colors.bg)),
-        area,
-    );
+    let bloque = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(format!(
+            " Partido · {} ",
+            crate::domain::dates::display_datetime(partido.fecha_hora)
+        ))
+        .border_style(Style::default().fg(colors.border))
+        .title_style(colors.muted_style())
+        .style(Style::default().bg(colors.bg));
+    let interior = bloque.inner(area);
+    frame.render_widget(bloque, area);
+    let parrafo = |lineas| Paragraph::new(lineas).wrap(Wrap { trim: true });
+    if interior.width < 100 {
+        frame.render_widget(parrafo(lines), interior);
+        return;
+    }
+    // Las líneas de cabecera de la izquierda se compensan para alinear las secciones.
+    let mut derecha = vec![Line::from(""); 1 + usize::from(partido.favorito)];
+    derecha.extend(lines.split_off(corte));
+    let [izquierda_area, derecha_area] = Layout::horizontal([Constraint::Fill(1); 2])
+        .spacing(2)
+        .areas(interior);
+    frame.render_widget(parrafo(lines), izquierda_area);
+    frame.render_widget(parrafo(derecha), derecha_area);
+}
+
+/// Métrica de 0 a 10 con su barra.
+fn push_barra(
+    lines: &mut Vec<Line<'static>>,
+    colors: &Palette,
+    etiqueta: &str,
+    valor: i64,
+    color: ratatui::style::Color,
+) {
+    let llenas = valor.clamp(0, 10) as usize;
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("{etiqueta:<21} "),
+            Style::default().fg(colors.muted),
+        ),
+        Span::styled(format!("{valor:<2} "), Style::default().fg(colors.fg)),
+        Span::styled("█".repeat(llenas), Style::default().fg(color)),
+        Span::styled("░".repeat(10 - llenas), Style::default().fg(colors.muted)),
+    ]));
 }
 
 fn push_line(lines: &mut Vec<Line<'static>>, colors: &Palette, label: &str, value: &str) {
@@ -407,7 +429,7 @@ fn push_line(lines: &mut Vec<Line<'static>>, colors: &Palette, label: &str, valu
         return;
     }
     lines.push(Line::from(vec![
-        Span::styled(format!("{label:<22}"), Style::default().fg(colors.muted)),
+        Span::styled(format!("{label:<21} "), Style::default().fg(colors.muted)),
         Span::styled(value.to_string(), Style::default().fg(colors.fg)),
     ]));
 }
@@ -469,6 +491,7 @@ pub fn draw_wizard(frame: &mut Frame, area: Rect, app: &App) {
         .border_type(BorderType::Rounded)
         .title(format!(" Asistente · {titulo} "))
         .border_style(Style::default().fg(colors.border))
+        .title_style(colors.muted_style())
         .style(Style::default().bg(colors.bg));
 
     if paso >= 3 {
@@ -488,7 +511,7 @@ pub fn draw_wizard(frame: &mut Frame, area: Rect, app: &App) {
             if let Some(field) = form.fields.iter().find(|field| field.key == clave) {
                 lineas.push(Line::from(vec![
                     Span::styled(
-                        format!("{:<22}", field.label),
+                        format!("{:<21} ", field.label),
                         Style::default().fg(colors.muted),
                     ),
                     Span::styled(field.display_value(), Style::default().fg(colors.fg)),
@@ -566,7 +589,7 @@ pub fn draw_wizard(frame: &mut Frame, area: Rect, app: &App) {
             }
             Line::from(vec![
                 Span::styled(prefijo, Style::default().fg(colors.accent)),
-                Span::styled(format!("{:<22}", field.label), estilo_etiqueta),
+                Span::styled(format!("{:<21} ", field.label), estilo_etiqueta),
                 Span::styled(valor, estilo_valor),
             ])
         })

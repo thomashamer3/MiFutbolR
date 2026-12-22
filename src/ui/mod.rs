@@ -243,7 +243,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App, colors: &Palette) {
     let db_label = match app.db.path() {
-        Some(path) => path.display().to_string(),
+        Some(path) => path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned(),
         None => "en memoria".to_string(),
     };
     let [izquierda, derecha] =
@@ -391,14 +395,17 @@ fn draw_module_tabs(frame: &mut Frame, area: Rect, app: &App, colors: &Palette) 
         return;
     };
     let modulos = app.menu_modulos();
-    let titulos: Vec<ratatui::text::Line> = modulos
-        .iter()
-        .map(|module| ratatui::text::Line::from(module.short_label()))
-        .collect();
-    let seleccionado = modulos
+    let mut titulos: Vec<&str> = modulos.iter().map(|module| module.short_label()).collect();
+    let mut seleccionado = modulos
         .iter()
         .position(|module| *module == activo)
         .unwrap_or(0);
+    let inicio = primera_pestana(&titulos, seleccionado, area.width as usize);
+    if inicio > 0 {
+        titulos.drain(..inicio);
+        titulos.insert(0, "‹");
+        seleccionado = seleccionado - inicio + 1;
+    }
     let tabs = Tabs::new(titulos)
         .select(seleccionado)
         .style(Style::default().fg(colors.muted))
@@ -411,6 +418,26 @@ fn draw_module_tabs(frame: &mut Frame, area: Rect, app: &App, colors: &Palette) 
         .divider("│")
         .padding(" ", " ");
     frame.render_widget(tabs, area);
+}
+
+/// Primera pestaña a mostrar para que la activa y la siguiente entren en `ancho`.
+fn primera_pestana(titulos: &[&str], activa: usize, ancho: usize) -> usize {
+    // Cada pestaña lleva un espacio a cada lado y un separador.
+    let ocupan = |desde: usize| -> usize {
+        titulos
+            .iter()
+            .take(activa + 2)
+            .skip(desde)
+            .map(|titulo| titulo.chars().count() + 3)
+            .sum()
+    };
+    if ocupan(0) <= ancho {
+        return 0;
+    }
+    // La marca "‹" ocupa cuatro columnas.
+    (1..activa)
+        .find(|desde| ocupan(*desde) + 4 <= ancho)
+        .unwrap_or(activa)
 }
 
 fn draw_rule(frame: &mut Frame, area: Rect, colors: &Palette) {
@@ -506,4 +533,24 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &Modal, colors: &Palette) {
             .style(Style::default().bg(colors.bg)),
         popup,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::primera_pestana;
+
+    #[test]
+    fn la_pestana_activa_siempre_entra() {
+        let titulos = ["Uno", "Dos", "Tres", "Cuatro", "Cinco", "Seis"];
+        assert_eq!(primera_pestana(&titulos, 5, 100), 0);
+        assert_eq!(primera_pestana(&titulos, 0, 20), 0);
+        // "Cuatro", "Cinco" y la marca: 9 + 8 + 4.
+        assert_eq!(primera_pestana(&titulos, 3, 21), 3);
+        assert_eq!(primera_pestana(&titulos, 5, 28), 3);
+        assert_eq!(
+            primera_pestana(&titulos, 5, 5),
+            5,
+            "sin lugar queda solo la activa"
+        );
+    }
 }
