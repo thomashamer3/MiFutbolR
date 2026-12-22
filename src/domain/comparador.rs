@@ -8,11 +8,15 @@ pub enum TipoComparacion {
     Camiseta,
     /// Canchas.
     Cancha,
+    /// Torneos.
+    Torneo,
+    /// Clima y día de la semana de los partidos.
+    Condicion,
 }
 
 impl TipoComparacion {
     /// Todas.
-    pub const ALL: [Self; 2] = [Self::Camiseta, Self::Cancha];
+    pub const ALL: [Self; 4] = [Self::Camiseta, Self::Cancha, Self::Torneo, Self::Condicion];
 
     /// Etiqueta.
     #[must_use]
@@ -20,6 +24,8 @@ impl TipoComparacion {
         match self {
             Self::Camiseta => "Camisetas",
             Self::Cancha => "Canchas",
+            Self::Torneo => "Torneos",
+            Self::Condicion => "Condiciones",
         }
     }
 }
@@ -87,4 +93,19 @@ pub struct Comparacion {
     pub titulo_b: String,
     /// Filas.
     pub filas: Vec<FilaComparacion>,
+}
+
+/// Totales de los partidos jugados de un torneo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgregadoTorneo {
+    /// Nombre.
+    pub nombre: String,
+    /// Equipos inscritos.
+    pub equipos: i64,
+    /// Partidos jugados.
+    pub partidos: i64,
+    /// Goles de ambos equipos.
+    pub goles: i64,
+    /// Partidos empatados.
+    pub empates: i64,
 }

@@ -3,8 +3,10 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::{App, Screen, mover_seleccion};
+use crate::app::{App, Eleccion, Field, Form, Screen, mover_seleccion};
 use crate::domain::comparador::TipoComparacion;
+use crate::domain::dates;
+use crate::domain::reporte::Reporte;
 use crate::services::comparador_service;
 
 /// Opciones del hub Análisis (13 en el menú de MiFutbolC, en su orden; la
@@ -16,7 +18,7 @@ pub const ANALISIS_SECCIONES: &[(&str, &str)] = &[
     ),
     (
         "Comparador A/B",
-        "Camisetas y canchas lado a lado con 9 métricas.",
+        "Camisetas, canchas, torneos, condiciones o períodos lado a lado.",
     ),
     (
         "Entrenador IA",
@@ -92,6 +94,15 @@ impl App {
                 self.comparador_tipo = TipoComparacion::Cancha;
                 self.cargar_comparador()?;
             }
+            KeyCode::Char('3') => {
+                self.comparador_tipo = TipoComparacion::Torneo;
+                self.cargar_comparador()?;
+            }
+            KeyCode::Char('4') => {
+                self.comparador_tipo = TipoComparacion::Condicion;
+                self.cargar_comparador()?;
+            }
+            KeyCode::Char('5') => self.abrir_periodos(),
             KeyCode::Tab => {
                 self.comparador_activo = 1 - self.comparador_activo;
             }
@@ -105,6 +116,38 @@ impl App {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Comparador → `5`: dos rangos de fechas, por defecto el año pasado y este.
+    fn abrir_periodos(&mut self) {
+        let anio = dates::today().year();
+        let campos = vec![
+            Field::date("desde_a", "Período A desde", format!("01/01/{}", anio - 1)).required(),
+            Field::date("hasta_a", "Período A hasta", format!("31/12/{}", anio - 1)).required(),
+            Field::date("desde_b", "Período B desde", format!("01/01/{anio}")).required(),
+            Field::date("hasta_b", "Período B hasta", format!("31/12/{anio}")).required(),
+        ];
+        self.abrir_eleccion(Eleccion::CompararPeriodos, campos);
+    }
+
+    /// Calcula la comparación de períodos y vuelve al comparador.
+    pub(crate) fn comparar_periodos(&mut self, form: &Form) -> Result<Option<Reporte>, String> {
+        let periodo = |desde: &str, hasta: &str| {
+            let fecha = |clave| form.value(clave).and_then(dates::parse_date);
+            match (fecha(desde), fecha(hasta)) {
+                (Some(desde), Some(hasta)) if desde <= hasta => Ok((desde, hasta)),
+                _ => Err("La fecha de fin no puede ser anterior a la de inicio".to_string()),
+            }
+        };
+        let (a, b) = (
+            periodo("desde_a", "hasta_a")?,
+            periodo("desde_b", "hasta_b")?,
+        );
+        let comparacion = comparador_service::comparar_periodos(self.db.conn(), a, b)
+            .map_err(|e| e.to_string())?;
+        self.comparador_resultado = Some(comparacion);
+        self.status = "Comparación calculada".to_string();
+        Ok(None)
     }
 
     fn mover_comparador(&mut self, delta: i32) {

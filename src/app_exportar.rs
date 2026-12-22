@@ -5,12 +5,13 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::{App, Modal, Screen, mover_seleccion};
+use crate::app::{App, Eleccion, Field, Form, Modal, Screen, mover_seleccion};
+use crate::domain::reporte::Reporte;
 use crate::services::importacion_service::{self, Formato};
 use crate::services::informe_service;
 
 /// Opciones en pantalla: (título, descripción).
-pub const EXPORT_OPCIONES: [(&str, &str); 13] = [
+pub const EXPORT_OPCIONES: [(&str, &str); 14] = [
     (
         "Exportar todo (JSON + Markdown)",
         "Todas las tablas a JSON y los listados a Markdown (Ctrl+X).",
@@ -62,6 +63,10 @@ pub const EXPORT_OPCIONES: [(&str, &str); 13] = [
     (
         "Auto-importar del móvil al iniciar",
         "Activa o desactiva el marcador (Ctrl+A).",
+    ),
+    (
+        "Exportar un módulo",
+        "Carrera, calendario, torneos, récords… por separado en CSV, JSON, HTML y Markdown.",
     ),
 ];
 
@@ -115,9 +120,28 @@ impl App {
             9 => self.importar_formato_ajustes(Formato::Html),
             10 => self.open_legacy_import_form()?,
             11 => self.importar_mobile_ajustes(),
-            _ => self.alternar_mobile_auto_ajustes(),
+            12 => self.alternar_mobile_auto_ajustes(),
+            _ => {
+                let modulos = informe_service::MODULOS
+                    .iter()
+                    .map(|(clave, nombre, _)| ((*clave).to_string(), (*nombre).to_string()))
+                    .collect();
+                let campos = vec![Field::select("modulo", "Módulo", "partidos", modulos)];
+                self.abrir_eleccion(Eleccion::ExportarModulo, campos);
+            }
         }
         Ok(())
+    }
+
+    /// Exporta el módulo elegido.
+    pub(crate) fn exportar_modulo(&mut self, form: &Form) -> Result<Option<Reporte>, String> {
+        let clave = form.value("modulo").unwrap_or("");
+        let rutas = informe_service::exportar_modulo(self.db.conn(), clave, &self.paths.export_dir)
+            .map_err(|e| e.0)?;
+        let lista: Vec<String> = rutas.iter().map(|r| r.display().to_string()).collect();
+        self.status = format!("Exportado: {clave}");
+        self.modal = Some(Modal::Info(format!("Exportado a:\n{}", lista.join("\n"))));
+        Ok(None)
     }
 
     /// Libro .xlsx con las hojas de `menu_exportar_xlsx` de C.

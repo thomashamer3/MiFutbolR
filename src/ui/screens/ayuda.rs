@@ -131,6 +131,10 @@ const ATAJOS_MODULOS: &[(&str, &str)] = &[
         "Resumen de un año: ver o guardar en TXT, HTML o PDF",
     ),
     (
+        "1-5 (Comparador)",
+        "Camisetas, canchas, torneos, condiciones (clima y día) o períodos",
+    ),
+    (
         "i / p (Torneo)",
         "Elegir los equipos por nombre / sumar goles, asistencias, tarjetas y minutos a un jugador",
     ),
@@ -139,8 +143,8 @@ const ATAJOS_MODULOS: &[(&str, &str)] = &[
         "Finalizar (historial de equipos) / reporte del torneo",
     ),
     (
-        "t / x (Temporada)",
-        "Asociar torneos nuevos / resumen de temporada",
+        "t / m / x (Temporada)",
+        "Asociar torneos nuevos / resumen mensual / resumen de temporada",
     ),
     (
         "H (Colecciones)",

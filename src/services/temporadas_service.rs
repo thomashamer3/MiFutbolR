@@ -5,6 +5,8 @@ use thiserror::Error;
 
 use crate::db::DbError;
 use crate::db::temporada_repo;
+use crate::domain::analisis::MESES;
+use crate::domain::money::Cents;
 use crate::domain::reporte::Reporte;
 use crate::domain::temporadas::{
     ComparacionTemporadas, Temporada, TemporadaFicha, TemporadaResumen,
@@ -137,6 +139,65 @@ pub fn reporte(conn: &Connection, id: i64) -> Result<Reporte, ServiceError> {
     }
     for torneo in &f.torneos {
         r.linea(torneo.clone());
+    }
+    Ok(r)
+}
+
+/// "Marzo 2026" a partir de `2026-03`.
+#[must_use]
+pub fn etiqueta_mes(mes: &str) -> String {
+    let nombre = mes
+        .get(5..7)
+        .and_then(|numero| numero.parse::<usize>().ok())
+        .and_then(|numero| MESES.get(numero.checked_sub(1)?));
+    nombre.map_or_else(
+        || mes.to_string(),
+        |nombre| format!("{nombre} {}", &mes[..4]),
+    )
+}
+
+/// Meses `AAAA-MM` de la temporada que tienen algo que resumir.
+pub fn meses(conn: &Connection, id: i64) -> Result<Vec<String>, ServiceError> {
+    Ok(temporada_repo::meses_con_datos(conn, id)?)
+}
+
+/// Resumen mensual de la temporada (opciones 5 a 8 de `temporada.c`), con una
+/// sección por mes. C lo guardaba y podía quedar viejo; aquí se calcula al abrirlo.
+pub fn reporte_mensual(
+    conn: &Connection,
+    id: i64,
+    meses: &[String],
+) -> Result<Reporte, ServiceError> {
+    let nombre = temporada_repo::get(conn, id)?.nombre;
+    let mut r = Reporte::new(format!("Resumen mensual: {nombre}"));
+    for mes in meses {
+        let m = temporada_repo::resumen_mensual(conn, id, mes)?;
+        r.seccion(&etiqueta_mes(mes));
+        r.linea(format!(
+            "Partidos de torneo: {} | goles: {}",
+            m.partidos, m.goles
+        ));
+        if m.partidos > 0 {
+            r.linea(format!(
+                "Promedio de goles por partido: {:.2}",
+                m.goles as f64 / m.partidos as f64
+            ));
+            r.linea(format!(
+                "Ganó el local: {} | empates: {} | ganó el visitante: {}",
+                m.local, m.empates, m.visitante
+            ));
+        }
+        if let (Some(mejor), Some(peor)) = (m.equipos.first(), m.equipos.last()) {
+            r.linea(format!("Mejor equipo: {} ({} pts)", mejor.0, mejor.1));
+            r.linea(format!("Peor equipo: {} ({} pts)", peor.0, peor.1));
+        }
+        r.linea(format!("Lesiones: {}", m.lesiones));
+        r.linea(format!(
+            "Ingresos: {} | gastos: {} | balance: {}",
+            Cents(m.ingresos),
+            Cents(m.gastos),
+            Cents(m.ingresos - m.gastos)
+        ));
     }
     Ok(r)
 }
@@ -288,5 +349,46 @@ mod tests {
         let comparacion = comparar(db.conn(), id, otra).unwrap();
         assert_eq!(comparacion.filas.len(), 10);
         assert_eq!(comparacion.a, "2026");
+    }
+
+    #[test]
+    fn resumen_mensual_por_mes_con_datos() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.conn();
+        conn.execute_batch(
+            "INSERT INTO torneo (id, nombre) VALUES (1, 'Liga'), (2, 'Ajeno');
+             INSERT INTO equipo (id, nombre) VALUES (1, 'A'), (2, 'B');",
+        )
+        .unwrap();
+        let id = crear(conn, &temporada(0, "2026", 2026)).unwrap();
+        conn.execute_batch(
+            "DELETE FROM torneo_temporada WHERE torneo_id = 2;
+             INSERT INTO partido_torneo (torneo_id, equipo1_id, equipo2_id, goles_equipo1, goles_equipo2, estado, fase, fecha)
+             VALUES (1, 1, 2, 3, 1, 'Jugado', 'x', '2026-03-01'), (1, 2, 1, 2, 2, 'Jugado', 'x', '2026-03-31'),
+                    (1, 1, 2, 0, 0, 'Pendiente', 'x', '2026-04-01'), (2, 1, 2, 9, 0, 'Jugado', 'x', '2026-03-05');
+             INSERT INTO financiamiento (fecha, tipo, categoria, descripcion, monto_centavos)
+             VALUES ('2026-03-02', 0, 7, 'x', 50000), ('2026-03-02', 1, 7, 'x', 20000),
+                    ('2026-07-02', 1, 7, 'x', 100), ('2025-03-02', 1, 7, 'x', 100);",
+        )
+        .unwrap();
+        let con_datos = meses(conn, id).unwrap();
+        assert_eq!(con_datos, ["2026-03", "2026-07"]);
+        let m = temporada_repo::resumen_mensual(conn, id, "2026-03").unwrap();
+        assert_eq!(
+            (m.partidos, m.goles, m.local, m.empates, m.visitante),
+            (2, 8, 1, 1, 0)
+        );
+        assert_eq!((m.ingresos, m.gastos), (50_000, 20_000));
+        assert_eq!(m.equipos, [("A".to_string(), 4), ("B".to_string(), 1)]);
+        let texto = reporte_mensual(conn, id, &con_datos).unwrap().texto();
+        for esperado in [
+            "Marzo 2026",
+            "Julio 2026",
+            "Mejor equipo: A (4 pts)",
+            "Partidos de torneo: 0",
+        ] {
+            assert!(texto.contains(esperado), "falta {esperado}: {texto}");
+        }
+        assert_eq!(etiqueta_mes("raro"), "raro");
     }
 }

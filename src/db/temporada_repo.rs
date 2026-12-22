@@ -5,12 +5,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::error::DbError;
 use crate::domain::dates;
-use crate::domain::temporadas::{Temporada, TemporadaFase, TemporadaResumen};
+use crate::domain::temporadas::{ResumenMensual, Temporada, TemporadaFase, TemporadaResumen};
 
 /// Lista las temporadas.
 pub fn list(conn: &Connection) -> Result<Vec<Temporada>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, nombre, anio, fecha_inicio, fecha_fin, estado, descripcion
+        "SELECT id, nombre, anio, fecha_inicio, fecha_fin, estado, IFNULL(descripcion, '')
            FROM temporada ORDER BY anio DESC, id DESC",
     )?;
     let filas = stmt.query_map([], |row| {
@@ -45,7 +45,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Temporada>, DbError> {
 /// Obtiene una temporada.
 pub fn get(conn: &Connection, id: i64) -> Result<Temporada, DbError> {
     conn.query_row(
-        "SELECT id, nombre, anio, fecha_inicio, fecha_fin, estado, descripcion
+        "SELECT id, nombre, anio, fecha_inicio, fecha_fin, estado, IFNULL(descripcion, '')
            FROM temporada WHERE id = ?1",
         params![id],
         |row| {
@@ -265,4 +265,66 @@ pub fn fatiga(conn: &Connection, fin: Date) -> Result<f64, DbError> {
 #[must_use]
 pub fn anio(fecha: Date) -> i64 {
     i64::from(fecha.year())
+}
+
+/// Meses `AAAA-MM` de la temporada con partidos de torneo, lesiones o movimientos.
+pub fn meses_con_datos(conn: &Connection, id: i64) -> Result<Vec<String>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT m.mes FROM temporada t JOIN (
+             SELECT substr(pt.fecha, 1, 7) AS mes FROM partido_torneo pt
+               JOIN torneo_temporada tt ON tt.torneo_id = pt.torneo_id
+              WHERE tt.temporada_id = ?1 AND pt.estado = 'Jugado'
+             UNION SELECT substr(fecha, 1, 7) FROM lesion
+             UNION SELECT substr(fecha, 1, 7) FROM financiamiento) m
+          WHERE t.id = ?1 AND m.mes BETWEEN substr(t.fecha_inicio, 1, 7) AND substr(t.fecha_fin, 1, 7)
+          ORDER BY m.mes",
+    )?;
+    let filas = stmt.query_map(params![id], |row| row.get(0))?;
+    Ok(filas.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Resumen de un mes `AAAA-MM` de la temporada.
+pub fn resumen_mensual(conn: &Connection, id: i64, mes: &str) -> Result<ResumenMensual, DbError> {
+    let mut r = conn.query_row(
+        "SELECT COUNT(*), IFNULL(SUM(goles_equipo1 + goles_equipo2), 0),
+                IFNULL(SUM(goles_equipo1 > goles_equipo2), 0),
+                IFNULL(SUM(goles_equipo1 = goles_equipo2), 0),
+                IFNULL(SUM(goles_equipo1 < goles_equipo2), 0),
+                (SELECT COUNT(*) FROM lesion WHERE substr(fecha, 1, 7) = ?2),
+                (SELECT IFNULL(SUM(monto_centavos), 0) FROM financiamiento
+                  WHERE tipo = 0 AND substr(fecha, 1, 7) = ?2),
+                (SELECT IFNULL(SUM(monto_centavos), 0) FROM financiamiento
+                  WHERE tipo = 1 AND substr(fecha, 1, 7) = ?2)
+           FROM partido_torneo pt JOIN torneo_temporada tt ON tt.torneo_id = pt.torneo_id
+          WHERE tt.temporada_id = ?1 AND pt.estado = 'Jugado' AND substr(pt.fecha, 1, 7) = ?2",
+        params![id, mes],
+        |row| {
+            Ok(ResumenMensual {
+                partidos: row.get(0)?,
+                goles: row.get(1)?,
+                local: row.get(2)?,
+                empates: row.get(3)?,
+                visitante: row.get(4)?,
+                lesiones: row.get(5)?,
+                ingresos: row.get(6)?,
+                gastos: row.get(7)?,
+                equipos: Vec::new(),
+            })
+        },
+    )?;
+    let mut stmt = conn.prepare(
+        "WITH jugados AS (
+             SELECT pt.* FROM partido_torneo pt JOIN torneo_temporada tt ON tt.torneo_id = pt.torneo_id
+              WHERE tt.temporada_id = ?1 AND pt.estado = 'Jugado' AND substr(pt.fecha, 1, 7) = ?2),
+         puntos AS (
+             SELECT equipo1_id AS equipo, goles_equipo1 AS gf, goles_equipo2 AS gc FROM jugados
+             UNION ALL SELECT equipo2_id, goles_equipo2, goles_equipo1 FROM jugados)
+         SELECT e.nombre, SUM(CASE WHEN gf > gc THEN 3 WHEN gf = gc THEN 1 ELSE 0 END)
+           FROM puntos JOIN equipo e ON e.id = puntos.equipo
+          GROUP BY e.id ORDER BY 2 DESC, SUM(gf - gc) DESC, e.nombre",
+    )?;
+    r.equipos = stmt
+        .query_map(params![id, mes], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(r)
 }

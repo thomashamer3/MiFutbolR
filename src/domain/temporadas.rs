@@ -84,3 +84,26 @@ pub struct ComparacionTemporadas {
     /// Filas (métrica, A, B).
     pub filas: Vec<(String, String, String)>,
 }
+
+/// Números de un mes dentro de una temporada (`mensual_resumen` de C).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResumenMensual {
+    /// Partidos jugados de los torneos asociados.
+    pub partidos: i64,
+    /// Goles de ambos equipos.
+    pub goles: i64,
+    /// Partidos que ganó el local.
+    pub local: i64,
+    /// Empates.
+    pub empates: i64,
+    /// Partidos que ganó el visitante.
+    pub visitante: i64,
+    /// Lesiones registradas.
+    pub lesiones: i64,
+    /// Ingresos en centavos.
+    pub ingresos: i64,
+    /// Gastos en centavos.
+    pub gastos: i64,
+    /// Equipos del mes con sus puntos, del mejor al peor.
+    pub equipos: Vec<(String, i64)>,
+}

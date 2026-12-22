@@ -58,7 +58,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                "  1 camisetas · 2 canchas · Tab A/B · j/k mover · Enter comparar",
+                "  1 camisetas · 2 canchas · 3 torneos · 4 condiciones · 5 períodos · Tab A/B · j/k mover · Enter comparar",
                 Style::default().fg(colors.muted),
             ),
         ])]),
@@ -204,8 +204,8 @@ fn draw_resultado(
         filas,
         [
             Constraint::Min(26),
-            Constraint::Length(14),
-            Constraint::Length(14),
+            Constraint::Length(18),
+            Constraint::Length(18),
             Constraint::Length(6),
         ],
     )

@@ -257,3 +257,75 @@ fn resumen_anual_en_pantalla_y_en_pdf() {
     press_ctrl(&mut app, 's');
     assert!(app.status.contains("resumen_anual_2024"), "{}", app.status);
 }
+
+#[test]
+fn comparador_de_condiciones_y_periodos() {
+    let (mut app, _dir) = test_app();
+    cargar_partidos(&app, &["2024-05-01 20:00:00".to_string()]);
+    app.db
+        .conn()
+        .execute(
+            "INSERT INTO partido (cancha_id, camiseta_id, fecha_hora, goles, dia)
+             VALUES (1, 1, '2025-05-01 20:00:00', 5, 3)",
+            [],
+        )
+        .unwrap();
+    abrir_opcion(&mut app, Module::Analisis);
+    app.analisis_hub.select(Some(1));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('4'));
+    press(&mut app, KeyCode::Enter);
+    let texto = render_con(&mut app, 120, 34);
+    assert!(texto.contains("Día: Miércoles"), "{texto}");
+
+    press(&mut app, KeyCode::Char('5'));
+    for (clave, valor) in [
+        ("desde_a", "01/01/2024"),
+        ("hasta_a", "31/12/2023"),
+        ("desde_b", "01/01/2025"),
+        ("hasta_b", "31/12/2025"),
+    ] {
+        poner(&mut app, clave, valor);
+    }
+    press_ctrl(&mut app, 's');
+    assert!(matches!(app.modal, Some(Modal::Error(_))), "rango al revés");
+    press(&mut app, KeyCode::Enter);
+    poner(&mut app, "hasta_a", "31/12/2024");
+    press_ctrl(&mut app, 's');
+    assert_eq!(app.current_screen(), Screen::Comparador, "{:?}", app.modal);
+    let texto = render_con(&mut app, 120, 34);
+    assert!(texto.contains("01/01/24-31/12/24"), "{texto}");
+}
+
+#[test]
+fn resumen_mensual_de_la_temporada_y_exportar_un_modulo() {
+    let (mut app, _dir) = test_app();
+    cargar_partidos(&app, &["2024-05-01 20:00:00".to_string()]);
+    app.db
+        .conn()
+        .execute_batch(
+            "INSERT INTO temporada (nombre, anio, fecha_inicio, fecha_fin)
+             VALUES ('2024', 2024, '2024-01-01', '2024-12-31');
+             INSERT INTO financiamiento (fecha, tipo, categoria, descripcion, monto_centavos)
+             VALUES ('2024-05-02', 1, 5, 'Cancha', 150000);",
+        )
+        .unwrap();
+    abrir_opcion(&mut app, Module::Temporadas);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('m'));
+    press_ctrl(&mut app, 's');
+    let texto = app.reporte.texto();
+    assert!(texto.contains("Mayo 2024") && texto.contains("gastos"), "{:?} {} {:?}", app.modal, app.status, app.current_screen());
+
+    let (mut app, _dir) = test_app();
+    cargar_partidos(&app, &["2024-05-01 20:00:00".to_string()]);
+    abrir_opcion(&mut app, Module::Ajustes);
+    press_ctrl(&mut app, 'd');
+    app.export_hub.select(Some(13));
+    press(&mut app, KeyCode::Enter);
+    poner(&mut app, "modulo", "calendario");
+    press_ctrl(&mut app, 's');
+    assert_eq!(app.status, "Exportado: calendario", "{:?}", app.modal);
+    let archivos = std::fs::read_dir(&app.paths.export_dir).unwrap().count();
+    assert_eq!(archivos, 4);
+}

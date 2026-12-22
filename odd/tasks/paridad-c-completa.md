@@ -27,9 +27,9 @@ Pruebas: `cargo test --all-targets`, `cargo clippy --all-targets -- -D warnings`
 - [x] T5 (S2) Importador. Ruta: inline. Riesgo: ítem 1 (datos importados). Prueba: nextest importación, perfiles y ajustes 46/46; copia de la base real, ver L5.
 - [x] T6 (S3) Carrera. Ruta: inline. Riesgo: ninguno. Prueba: nextest carrera y paridad 57/57 (junto con T7).
 - [x] T7 (S4) Resumen anual. Ruta: inline. Riesgo: ninguno. Prueba: la misma ejecución que T6.
-- [ ] T8 (S5) Comparador. Ruta: inline.
-- [ ] T9 (S6) Resumen mensual. Ruta: inline.
-- [ ] T10 (S9) Exportar por módulo. Ruta: inline.
+- [x] T8 (S5) Comparador. Ruta: inline. Riesgo: ninguno. Prueba: nextest 38/38 junto con T9 y T10.
+- [x] T9 (S6) Resumen mensual. Ruta: inline. Riesgo: ninguno. Corrige además el listado de temporadas con descripción nula.
+- [x] T10 (S9) Exportar por módulo. Ruta: inline. Riesgo: ninguno.
 - [ ] T11 (S1-S10) README y cierre. Ruta: inline.
 
 ## Log

@@ -23,6 +23,9 @@ impl Eleccion {
             Self::InformeBienestar => "Bienestar · informe personal mensual (PDF)",
             Self::Narrativo => "Carrera · resumen narrativo",
             Self::ResumenAnual => "Resumen anual",
+            Self::CompararPeriodos => "Comparador · períodos",
+            Self::ResumenMensual(_) => "Temporada · resumen mensual",
+            Self::ExportarModulo => "Exportar un módulo",
             Self::EquiposTorneo(_) => "Torneo · equipos",
             Self::JugadorTorneo(_) => "Torneo · estadísticas de jugadores",
         }
@@ -93,6 +96,9 @@ impl App {
             Eleccion::InformeBienestar => self.informe_bienestar(&form),
             Eleccion::Narrativo => self.elegir_narrativo(&form),
             Eleccion::ResumenAnual => self.resumen_anual(&form),
+            Eleccion::CompararPeriodos => self.comparar_periodos(&form),
+            Eleccion::ResumenMensual(id) => self.resumen_mensual(id, &form),
+            Eleccion::ExportarModulo => self.exportar_modulo(&form),
             Eleccion::EquiposTorneo(id) => self.fijar_equipos_torneo(id, &form),
             Eleccion::JugadorTorneo(id) => self.sumar_jugador_torneo(id, &form),
         };

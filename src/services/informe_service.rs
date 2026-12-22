@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 
-use crate::services::export_service::ExportError;
+use crate::services::export_service::{self, ExportError};
 use crate::services::resumen_service;
 use crate::util::ods::{Hoja, ods};
 use crate::util::pdf::{Seccion, informe};
@@ -467,6 +467,117 @@ const BOTINES: &str = "SELECT nombre AS Nombre,
 const TORNEOS: &str = "SELECT nombre AS Nombre, cantidad_equipos AS Equipos,
         fase_actual AS Fase FROM torneo ORDER BY nombre";
 
+const PLANTELES: &str = "SELECT e.nombre AS Equipo,
+        CASE e.tipo_futbol WHEN 0 THEN 'F5' WHEN 1 THEN 'F7' WHEN 2 THEN 'F8' ELSE 'F11' END AS Formato,
+        CASE e.activa WHEN 1 THEN 'Sí' ELSE 'No' END AS Activo, j.numero AS Número, j.nombre AS Jugador,
+        CASE j.posicion WHEN 0 THEN 'Arquero' WHEN 1 THEN 'Defensor' WHEN 2 THEN 'Mediocampista'
+             WHEN 3 THEN 'Delantero' END AS Posición,
+        CASE j.es_capitan WHEN 1 THEN 'Sí' WHEN 0 THEN 'No' END AS Capitán
+   FROM equipo e LEFT JOIN jugador j ON j.equipo_id = e.id ORDER BY e.nombre, e.id, j.numero";
+const PARTIDOS_TORNEO: &str = "SELECT t.nombre AS Torneo, pt.fase AS Fase, a.nombre AS Local,
+        CASE pt.estado WHEN 'Jugado' THEN pt.goles_equipo1 END AS \"Goles local\",
+        CASE pt.estado WHEN 'Jugado' THEN pt.goles_equipo2 END AS \"Goles visitante\",
+        b.nombre AS Visitante, pt.estado AS Estado, pt.fecha AS Fecha
+   FROM partido_torneo pt JOIN torneo t ON t.id = pt.torneo_id
+   JOIN equipo a ON a.id = pt.equipo1_id JOIN equipo b ON b.id = pt.equipo2_id
+  ORDER BY t.nombre, t.id, pt.id";
+const TEMPORADAS: &str = "SELECT nombre AS Nombre, anio AS Año, fecha_inicio AS Inicio,
+        fecha_fin AS Fin, estado AS Estado, descripcion AS Descripción,
+        (SELECT group_concat(t.nombre, ', ') FROM torneo_temporada tt JOIN torneo t ON t.id = tt.torneo_id
+          WHERE tt.temporada_id = temporada.id) AS Torneos
+   FROM temporada ORDER BY fecha_inicio DESC";
+const HITOS: &str = "SELECT p.fecha_hora AS Fecha, h.tipo_hito AS Hito, h.nota AS Nota,
+        p.rival_nombre AS Rival, p.goles AS Goles, p.asistencias AS Asistencias
+   FROM carrera_partido_hito h JOIN partido p ON p.id = h.partido_id ORDER BY p.fecha_hora";
+const RECORDATORIOS: &str = "SELECT fecha AS Fecha, hora AS Hora, titulo AS Título, nota AS Nota,
+        tematica AS Temática, CASE completado WHEN 1 THEN 'Sí' ELSE 'No' END AS Completado
+   FROM recordatorio ORDER BY fecha, hora";
+const TIENDAS: &str = "SELECT nombre AS Nombre, tipo AS Tipo, productos AS Productos,
+        rango_precio AS Precio, direccion AS Dirección, telefono AS Teléfono, whatsapp AS WhatsApp,
+        instagram AS Instagram, email AS Email, url AS Web, rating AS Puntaje, notas AS Notas
+   FROM tienda ORDER BY nombre";
+// Las mismas cuatro fuentes que `export_calendario.c` y la agenda.
+const CALENDARIO: &str = "SELECT substr(p.fecha_hora, 1, 10) AS Fecha, substr(p.fecha_hora, 12, 5) AS Hora,
+        'Partido' AS Tipo, TRIM(c.nombre || CASE p.rival_nombre WHEN '' THEN '' ELSE ' vs ' || p.rival_nombre END) AS Detalle
+   FROM partido p JOIN cancha c ON c.id = p.cancha_id
+ UNION ALL SELECT substr(fecha, 1, 10), substr(fecha, 12, 5), 'Lesión', tipo || ': ' || descripcion FROM lesion
+ UNION ALL SELECT fecha, '', CASE tipo WHEN 0 THEN 'Ingreso' ELSE 'Gasto' END, descripcion FROM financiamiento
+ UNION ALL SELECT fecha, hora, 'Recordatorio', titulo FROM recordatorio
+ ORDER BY 1, 2";
+const ESTADISTICAS: &str = "SELECT c.nombre AS Camiseta, COUNT(p.id) AS Partidos,
+        IFNULL(SUM(p.goles), 0) AS Goles, IFNULL(SUM(p.asistencias), 0) AS Asistencias,
+        IFNULL(SUM(p.resultado = 1), 0) AS Victorias, IFNULL(SUM(p.resultado = 2), 0) AS Empates,
+        IFNULL(SUM(p.resultado = 3), 0) AS Derrotas, AVG(p.rendimiento_general) AS Rendimiento,
+        AVG(p.cansancio) AS Cansancio, AVG(p.estado_animo) AS Ánimo
+   FROM camiseta c LEFT JOIN partido p ON p.camiseta_id = c.id GROUP BY c.id ORDER BY 3 DESC, c.nombre";
+const RANKING_CANCHAS: &str = "SELECT c.nombre AS Cancha, COUNT(p.id) AS Partidos,
+        SUM(p.goles) AS Goles, SUM(p.resultado = 1) AS Victorias, AVG(p.rendimiento_general) AS Rendimiento
+   FROM cancha c JOIN partido p ON p.cancha_id = c.id GROUP BY c.id ORDER BY 5 DESC, 2 DESC, c.nombre";
+const RACHAS: &str =
+    "SELECT CASE resultado WHEN 1 THEN 'Victoria' WHEN 2 THEN 'Empate' ELSE 'Derrota' END AS Racha,
+        COUNT(*) AS Partidos, MIN(fecha_hora) AS Desde, MAX(fecha_hora) AS Hasta
+   FROM (SELECT resultado, fecha_hora, ROW_NUMBER() OVER (ORDER BY fecha_hora, id)
+                - ROW_NUMBER() OVER (PARTITION BY resultado ORDER BY fecha_hora, id) AS tramo
+           FROM partido WHERE resultado > 0)
+  GROUP BY resultado, tramo ORDER BY 3";
+
+/// Módulo que se exporta con `records_service` en vez de una consulta.
+const RECORDS: &str = "records";
+
+/// Módulos exportables por separado: `(archivo, nombre, consulta)`.
+pub const MODULOS: &[(&str, &str, &str)] = &[
+    ("partidos", "Partidos", PARTIDOS),
+    ("camisetas", "Camisetas", CAMISETAS),
+    ("canchas", "Canchas", CANCHAS),
+    ("botines", "Botines", BOTINES),
+    ("equipos", "Equipos y jugadores", PLANTELES),
+    ("lesiones", "Lesiones", LESIONES),
+    ("estadisticas", "Estadísticas por camiseta", ESTADISTICAS),
+    (RECORDS, "Récords y rankings", ""),
+    ("rachas", "Historial de rachas", RACHAS),
+    ("ranking_canchas", "Ranking de canchas", RANKING_CANCHAS),
+    ("finanzas", "Finanzas", FINANZAS),
+    ("carrera", "Carrera: hitos", HITOS),
+    ("calendario", "Calendario", CALENDARIO),
+    ("recordatorios", "Recordatorios", RECORDATORIOS),
+    ("torneos", "Torneos", TORNEOS),
+    ("partidos_torneo", "Partidos de torneos", PARTIDOS_TORNEO),
+    ("temporadas", "Temporadas", TEMPORADAS),
+    ("bienestar", "Bienestar", BIENESTAR),
+    ("colecciones", "Colecciones", COLECCIONES),
+    ("inventario", "Inventario de colecciones", INVENTARIO),
+    ("tiendas", "Tiendas", TIENDAS),
+];
+
+/// Exporta un módulo de `MODULOS` a CSV, JSON, HTML y Markdown.
+pub fn exportar_modulo(
+    conn: &Connection,
+    clave: &str,
+    dir: &Path,
+) -> Result<Vec<PathBuf>, ExportError> {
+    let (_, nombre, sql) = MODULOS
+        .iter()
+        .find(|(archivo, _, _)| *archivo == clave)
+        .ok_or_else(|| ExportError(format!("Módulo desconocido: {clave}")))?;
+    let (cabeceras, filas) = if clave == RECORDS {
+        let filas = crate::services::records_service::listar(conn)
+            .map_err(db)?
+            .into_iter()
+            .map(|r| vec![r.titulo, r.detalle])
+            .collect();
+        (vec!["Récord".to_string(), "Detalle".to_string()], filas)
+    } else {
+        tabla(conn, sql)?
+    };
+    if filas.is_empty() {
+        return Err(ExportError(format!(
+            "{nombre}: no hay registros para exportar"
+        )));
+    }
+    let cabeceras: Vec<&str> = cabeceras.iter().map(String::as_str).collect();
+    export_service::exportar(dir, clave, &cabeceras, &filas)
+}
+
 /// Tablas que no se exportan: internas de SQLite, historial de undo y credenciales
 /// (hashes de contraseña de `usuario`/`cuenta`).
 const EXCLUIDAS_JSON: &[&str] = &[
@@ -790,5 +901,45 @@ mod tests {
             assert!(md.contains(cabecera), "{cabecera}");
         }
         assert!(md.contains("| La Bombonera |"));
+    }
+
+    #[test]
+    fn cada_modulo_se_exporta_por_separado() {
+        let db = base();
+        let conn = db.conn();
+        conn.execute_batch(
+            "INSERT INTO partido (cancha_id, camiseta_id, fecha_hora, resultado)
+             VALUES (1, 1, '2025-03-11 20:00:00', 1), (1, 1, '2025-03-12 20:00:00', 3),
+                    (1, 1, '2025-03-13 20:00:00', 1);
+             INSERT INTO recordatorio (titulo, fecha, hora) VALUES ('Pagar', '2025-03-12', '09:00');",
+        )
+        .unwrap();
+        // Todas las consultas son válidas aunque la tabla esté vacía.
+        for (clave, _, sql) in MODULOS.iter().filter(|m| !m.2.is_empty()) {
+            assert!(tabla(conn, sql).is_ok(), "{clave}");
+        }
+        let (_, rachas) = tabla(conn, RACHAS).unwrap();
+        let resumen: Vec<String> = rachas
+            .iter()
+            .map(|f| format!("{} {}", f[0], f[1]))
+            .collect();
+        assert_eq!(resumen, ["Victoria 2", "Derrota 1", "Victoria 1"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let rutas = exportar_modulo(conn, "calendario", dir.path()).unwrap();
+        let csv = std::fs::read_to_string(&rutas[0]).unwrap();
+        let filas: Vec<&str> = csv.lines().collect();
+        assert_eq!(filas[0], "Fecha,Hora,Tipo,Detalle");
+        assert_eq!(
+            filas[1],
+            "2025-03-10,20:00,Partido,La Bombonera vs Los Ñandúes"
+        );
+        assert_eq!(filas[3], "2025-03-12,09:00,Recordatorio,Pagar");
+        assert!(exportar_modulo(conn, RECORDS, dir.path()).is_ok());
+        assert!(
+            exportar_modulo(conn, "tiendas", dir.path()).is_err(),
+            "sin registros"
+        );
+        assert!(exportar_modulo(conn, "nada", dir.path()).is_err());
     }
 }

@@ -561,6 +561,12 @@ pub enum Eleccion {
     Narrativo,
     /// Resumen → resumen de un año.
     ResumenAnual,
+    /// Comparador → dos rangos de fechas.
+    CompararPeriodos,
+    /// Temporada → resumen de un mes o de todos.
+    ResumenMensual(i64),
+    /// Exportar / importar → un solo módulo.
+    ExportarModulo,
     /// Torneo → equipos inscritos, por nombre.
     EquiposTorneo(i64),
     /// Torneo → sumar estadísticas a un jugador.
@@ -2182,7 +2188,7 @@ impl App {
                 "n: nueva  e: editar  d: borrar  Enter: detalle  r: refrescar"
             }
             Screen::TemporadaDetail(_) => {
-                "e: editar  d: borrar  c: comparar  t: asociar torneos  x: resumen  ↑↓: desplazar  Esc: volver"
+                "e: editar  d: borrar  c: comparar  t: asociar torneos  m: resumen mensual  x: resumen  ↑↓: desplazar  Esc: volver"
             }
             Screen::AnalisisMenu => "↑↓: opción  Enter: abrir  Esc: volver",
             Screen::Sincronizacion => "↑↓: opción  Enter o 1-8: ejecutar  Esc: volver",

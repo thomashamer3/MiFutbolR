@@ -3,9 +3,10 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::{App, ConfirmAction, Field, FieldKind, Form, Modal, Screen};
+use crate::app::{App, ConfirmAction, Eleccion, Field, FieldKind, Form, Modal, Screen};
 use crate::domain::dates;
 use crate::domain::models::FormMode;
+use crate::domain::reporte::Reporte;
 use crate::domain::temporadas::Temporada;
 use crate::services::temporadas_service;
 
@@ -142,6 +143,21 @@ impl App {
                     Err(error) => self.modal = Some(Modal::Error(error.to_string())),
                 }
             }
+            KeyCode::Char('m') => {
+                let meses = temporadas_service::meses(self.db.conn(), ficha.temporada.id)?;
+                if meses.is_empty() {
+                    self.status = "La temporada todavía no tiene meses con datos".to_string();
+                    return Ok(true);
+                }
+                let mut opciones = vec![(String::new(), "Todos los meses".to_string())];
+                opciones.extend(
+                    meses
+                        .into_iter()
+                        .map(|mes| (mes.clone(), temporadas_service::etiqueta_mes(&mes))),
+                );
+                let campos = vec![Field::select("mes", "Mes", "", opciones)];
+                self.abrir_eleccion(Eleccion::ResumenMensual(ficha.temporada.id), campos);
+            }
             KeyCode::Char('x') => {
                 match temporadas_service::reporte(self.db.conn(), ficha.temporada.id) {
                     Ok(reporte) => self.abrir_reporte(reporte),
@@ -196,6 +212,18 @@ impl App {
         self.form = Some(temporada_form(Some(temporada)));
         self.push_screen(Screen::TemporadaForm(FormMode::Edit));
         Ok(())
+    }
+
+    /// Muestra el resumen del mes elegido, o de todos.
+    pub(crate) fn resumen_mensual(&self, id: i64, form: &Form) -> Result<Option<Reporte>, String> {
+        let conn = self.db.conn();
+        let meses = match form.value("mes") {
+            Some(mes) if !mes.is_empty() => vec![mes.to_string()],
+            _ => temporadas_service::meses(conn, id).map_err(|e| e.to_string())?,
+        };
+        temporadas_service::reporte_mensual(conn, id, &meses)
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
 
     /// Guarda el formulario de temporada.
